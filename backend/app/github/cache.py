@@ -1,0 +1,86 @@
+"""Tiny disk cache for GitHub responses.
+
+Keyed by (function qualname, arguments), stored as JSON under
+`settings.cache_dir`, expired against `settings.cache_ttl_seconds`.
+
+Hand-rolled and dependency-free on purpose -- it is about twenty lines, and
+owning it means the one piece of caching in the project holds no surprises.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+from app.config import get_settings
+
+
+def _key(name: str, args: tuple, kwargs: dict) -> str:
+    payload = json.dumps(
+        {"fn": name, "args": args, "kwargs": sorted(kwargs.items())},
+        default=str,
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()[:32]
+
+
+def _path_for(key: str) -> Path:
+    cache_dir = get_settings().cache_dir
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir / f"{key}.json"
+
+
+def _read(key: str) -> Any | None:
+    path = _path_for(key)
+    if not path.exists():
+        return None
+    if time.time() - path.stat().st_mtime > get_settings().cache_ttl_seconds:
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None  # a corrupt entry is a miss, not a crash
+
+
+def _write(key: str, value: Any) -> None:
+    _path_for(key).write_text(json.dumps(value), encoding="utf-8")
+
+
+def cached(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """Cache an async function's JSON-serializable return value on disk.
+
+    IMPORTANT: only decorate functions whose arguments are themselves
+    JSON-serializable. Passing something like an `httpx.AsyncClient` would put
+    its `repr` -- which includes a memory address -- into the key, and every
+    call would miss. That is why the HTTP client in `client.py` is module-level
+    rather than a parameter.
+    """
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        key = _key(fn.__qualname__, args, kwargs)
+        hit = _read(key)
+        if hit is not None:
+            return hit
+        value = await fn(*args, **kwargs)
+        _write(key, value)
+        return value
+
+    return wrapper
+
+
+def clear() -> int:
+    """Delete every cache entry. Returns how many files were removed."""
+    cache_dir = get_settings().cache_dir
+    if not cache_dir.exists():
+        return 0
+    removed = 0
+    for path in cache_dir.glob("*.json"):
+        path.unlink()
+        removed += 1
+    return removed
