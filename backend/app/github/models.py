@@ -1,12 +1,9 @@
-"""Typed GitHub responses.
+# typed GitHub responses.
 
-A deliberate subset of each payload -- only the fields the analysis actually
-uses. Additional models arrive alongside the tools that return them.
-"""
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import AliasPath, BaseModel, Field
 
 
 class UserProfile(BaseModel):
@@ -36,4 +33,31 @@ class Repo(BaseModel):
     archived: bool = False
     created_at: datetime
     pushed_at: datetime | None = None
+    html_url: str
+
+
+class ActivityEvent(BaseModel):
+    # one entry from `/users/{u}/events/public`.
+    type: str
+    repo_name: str = Field(validation_alias=AliasPath("repo", "name"))
+    created_at: datetime
+
+
+class PinnedRepo(BaseModel):
+    name: str
+    description: str | None = None
+    url: str
+    stargazer_count: int = 0
+    language: str | None = None
+    topics: list[str] = Field(default_factory=list)
+
+
+class PullRequestSummary(BaseModel):
+    # pull request the user authored, from `/search/issues`.
+
+    title: str
+    repo: str
+    state: str
+    merged: bool = False
+    created_at: datetime
     html_url: str

@@ -1,50 +1,57 @@
-"""HTTP access to the GitHub REST and GraphQL APIs.
-
-Only `get_user_profile` is implemented. It establishes the pattern the
-remaining seven tools in PLAN.md follow: a cached raw-JSON fetch, then
-validation into a model from `models.py`.
-
-Still to build (Phase 1):
-    list_repos                 GET  /users/{u}/repos?sort=pushed&per_page=100
-    get_repo_languages         GET  /repos/{o}/{r}/languages        -- batched
-    get_dependency_files       GET  /repos/{o}/{r}/contents/{path}  -- batched
-    get_readme                 GET  /repos/{o}/{r}/readme           -- truncate
-    get_pinned_repos           GraphQL pinnedItems
-    get_recent_activity        GET  /users/{u}/events/public
-    search_user_pull_requests  GET  /search/issues                  -- 30/min
-"""
+# http access to the github rest and graphql apis
 
 from __future__ import annotations
 
+import asyncio
+import base64
 from typing import Any
 
 import httpx
+from pydantic import TypeAdapter
 
 from app.config import get_settings
 from app.github.cache import cached
-from app.github.models import UserProfile
+from app.github.models import (
+    ActivityEvent,
+    PinnedRepo,
+    PullRequestSummary,
+    Repo,
+    UserProfile,
+)
+
+DEPENDENCY_FILENAMES = (  # for framework detection
+    "package.json",
+    "requirements.txt",
+    "pyproject.toml",
+    "go.mod",
+    "Cargo.toml",
+)
+
+DEPENDENCY_MAX_CHARS = 4_000
+
+_repo_list = TypeAdapter(list[Repo])  # built once, reused
 
 
+# any failure talking to github
 class GitHubError(RuntimeError):
-    """Any failure talking to GitHub."""
+    pass
 
 
+# the user or repo does not exist, or is private
 class UserNotFound(GitHubError):
-    """The username (or repository) does not exist, or is private."""
+    pass
 
 
+# the token's rate limit is exhausted
 class RateLimited(GitHubError):
-    """The token's rate limit is exhausted."""
+    pass
 
 
 _client: httpx.AsyncClient | None = None
 
 
 def _get_client() -> httpx.AsyncClient:
-    """Module-level client, created on first use.
-
-    Deliberately not passed as an argument -- see the warning in `cache.cached`.
-    """
+    # module-level, never a function argument -- see cache.cached
     global _client
     if _client is None:
         settings = get_settings()
@@ -62,7 +69,6 @@ def _get_client() -> httpx.AsyncClient:
 
 
 async def aclose() -> None:
-    """Close the shared client. Called from the FastAPI lifespan and scripts."""
     global _client
     if _client is not None:
         await _client.aclose()
@@ -70,7 +76,6 @@ async def aclose() -> None:
 
 
 def _raise_for_status(response: httpx.Response, context: str) -> None:
-    """Translate GitHub's HTTP errors into domain errors."""
     if response.status_code == 404:
         raise UserNotFound(f"Not found: {context}")
     if (
@@ -84,13 +89,220 @@ def _raise_for_status(response: httpx.Response, context: str) -> None:
 
 @cached
 async def _get_json(path: str, params: dict[str, Any] | None = None) -> Any:
-    """Cached GET returning parsed JSON. The single REST entry point."""
     response = await _get_client().get(path, params=params)
     _raise_for_status(response, path)
     return response.json()
 
 
+@cached
+async def _get_json_or_none(path: str, params: dict[str, Any] | None = None) -> Any:
+    # for paths where a 404 is a normal answer, so the none gets cached too
+    response = await _get_client().get(path, params=params)
+    if response.status_code == 404:
+        return None
+    _raise_for_status(response, path)
+    return response.json()
+
+
+@cached
+async def _graphql(query: str, variables: dict[str, Any]) -> Any:
+    settings = get_settings()
+    response = await _get_client().post(
+        settings.github_graphql_url,
+        json={"query": query, "variables": variables},
+    )
+    _raise_for_status(response, "graphql")
+    body = response.json()
+
+    # graphql returns 200 even when the query failed, so check the body
+    for error in body.get("errors") or []:
+        if error.get("type") == "NOT_FOUND":
+            raise UserNotFound(error.get("message", "GraphQL: not found"))
+        raise GitHubError(f"GraphQL error: {error.get('message')}")
+
+    return body["data"]
+
+
+def _decode_content(payload: dict[str, Any]) -> str | None:
+    # files over ~1 mb come back with encoding "none" and an empty body
+    if payload.get("encoding") != "base64":
+        return None
+    return base64.b64decode(payload.get("content", "")).decode("utf-8", errors="replace")
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n\n[... truncated]"
+
+
+# the tools, in order:
+
+
 async def get_user_profile(username: str) -> UserProfile:
-    """Bio, company, follower counts, account age, public repo count."""
     data = await _get_json(f"/users/{username}")
     return UserProfile.model_validate(data)
+
+
+async def list_repos(username: str) -> list[Repo]:
+    # type=owner is the github default: repos the user owns, not org ones they
+    # only belong to. one page, newest push first -- 100 repos is plenty of
+    # signal and keeps this a single request.
+    data = await _get_json(
+        f"/users/{username}/repos",
+        params={
+            "type": "owner",
+            "sort": "pushed",
+            "per_page": get_settings().repos_per_page,
+        },
+    )
+    # forks and archived repos are returned, not filtered: "40 forks, 2
+    # originals" is itself a finding. Repo carries both flags for the caller.
+    return _repo_list.validate_python(data)
+
+
+async def get_repo_languages(full_name: str) -> dict[str, int]:
+    # raw dict, no model -- the keys are data, not a schema
+    return await _get_json(f"/repos/{full_name}/languages")
+
+
+async def get_repo_languages_batch(
+    full_names: list[str],
+) -> dict[str, dict[str, int]]:
+    results = await asyncio.gather(
+        *(get_repo_languages(name) for name in full_names),
+        return_exceptions=True,
+    )
+
+    languages: dict[str, dict[str, int]] = {}
+    for name, result in zip(full_names, results, strict=True):
+        # one dead repo is skipped, but a rate limit would break every one of
+        # them and a half-empty result looks like someone who writes no code
+        if isinstance(result, RateLimited):
+            raise result
+        if isinstance(result, BaseException):
+            continue
+        languages[name] = result
+    return languages
+
+
+async def get_dependency_files(full_names: list[str]) -> dict[str, dict[str, str]]:
+    # flat list of every repo/filename pair, so this is one gather and not a
+    # gather per repo
+    pairs = [(repo, name) for repo in full_names for name in DEPENDENCY_FILENAMES]
+    results = await asyncio.gather(
+        *(
+            _get_json_or_none(f"/repos/{repo}/contents/{name}")
+            for repo, name in pairs
+        ),
+        return_exceptions=True,
+    )
+
+    # every requested repo gets an entry, empty if it has no dependency files.
+    # an empty dict says "checked, found nothing"; a missing key says nothing.
+    found: dict[str, dict[str, str]] = {repo: {} for repo in full_names}
+    for (repo, name), result in zip(pairs, results, strict=True):
+        if isinstance(result, RateLimited):
+            raise result
+        if isinstance(result, BaseException) or result is None:
+            continue
+        text = _decode_content(result)
+        if text is not None:
+            found[repo][name] = _truncate(text, DEPENDENCY_MAX_CHARS)
+    return found
+
+
+async def get_readme(full_name: str) -> str | None:
+    # truncated after the cache, not before, so changing readme_max_chars in
+    # phase 6 rereads from disk instead of refetching
+    payload = await _get_json_or_none(f"/repos/{full_name}/readme")
+    if payload is None:
+        return None
+    text = _decode_content(payload)
+    if text is None:
+        return None
+    return _truncate(text, get_settings().readme_max_chars)
+
+
+_PINNED_QUERY = """
+query($login: String!) {
+  user(login: $login) {
+    pinnedItems(first: 6, types: REPOSITORY) {
+      nodes {
+        ... on Repository {
+          name
+          description
+          url
+          stargazerCount
+          primaryLanguage { name }
+          repositoryTopics(first: 10) { nodes { topic { name } } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+async def get_pinned_repos(username: str) -> list[PinnedRepo]:
+    data = await _graphql(_PINNED_QUERY, {"login": username})
+
+    user = data.get("user")
+    if user is None:
+        raise UserNotFound(f"Not found: {username}")
+
+    # flattened by hand, not with AliasPath: primaryLanguage is null for a repo
+    # with no detected language
+    pinned = []
+    for node in user["pinnedItems"]["nodes"] or []:
+        topic_nodes = (node.get("repositoryTopics") or {}).get("nodes") or []
+        pinned.append(
+            PinnedRepo(
+                name=node["name"],
+                description=node.get("description"),
+                url=node["url"],
+                stargazer_count=node.get("stargazerCount", 0),
+                language=(node.get("primaryLanguage") or {}).get("name"),
+                topics=[t["topic"]["name"] for t in topic_nodes],
+            )
+        )
+    return pinned
+
+
+async def get_recent_activity(username: str) -> list[ActivityEvent]:
+    # only ~300 events over ~90 days, so this is recency only. trajectory comes
+    # from repo created_at / pushed_at instead.
+    data = await _get_json(
+        f"/users/{username}/events/public",
+        params={"per_page": 100},
+    )
+    return [ActivityEvent.model_validate(event) for event in data]
+
+
+async def search_user_pull_requests(
+    username: str,
+    limit: int = 30,
+) -> list[PullRequestSummary]:
+    # 30 requests/minute, separate from the 5000/hour budget -- the bottleneck
+    # of the whole tool set, so call it last and treat it as optional
+    data = await _get_json(
+        "/search/issues",
+        params={
+            "q": f"author:{username} is:pr",
+            "sort": "updated",
+            "per_page": min(limit, 100),
+        },
+    )
+
+    return [
+        PullRequestSummary(
+            title=item["title"],
+            # "https://api.github.com/repos/owner/name" -> "owner/name"
+            repo=item["repository_url"].rsplit("/repos/", 1)[-1],
+            state=item["state"],
+            merged=(item.get("pull_request") or {}).get("merged_at") is not None,
+            created_at=item["created_at"],
+            html_url=item["html_url"],
+        )
+        for item in data.get("items", [])
+    ]
