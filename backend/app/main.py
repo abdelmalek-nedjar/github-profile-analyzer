@@ -1,8 +1,7 @@
-"""FastAPI application.
-
-Phase 1 exposes only `/health`. Analysis endpoints arrive in Phase 2, and CORS
-for the Next.js dev server in Phase 7.
-"""
+# fastapi application
+#
+# phase 1 exposes only /health. analysis endpoints arrive in phase 2, and cors
+# for the next.js dev server in phase 7.
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
