@@ -31,6 +31,28 @@ class Settings(BaseSettings):
     groq_api_key: str | None = None
     groq_base_url: str = "https://api.groq.com/openai/v1"
 
+    # --- llm ---
+    # litellm routes on the model prefix, so "groq/..." vs "gemini/..." picks
+    # the provider too. swapping both is one change here.
+    llm_model: str = "gemini/gemini-3.1-flash-lite"
+    # kept separate on purpose: if phase 5's evals say the final write-up needs
+    # a stronger model, that is this line and nothing else.
+    synthesis_model: str = "gemini/gemini-3.1-flash-lite"
+    llm_max_tokens: int = 4_000
+    # none means send nothing and take the provider default. gemini 3 degrades
+    # below 1.0 and is deprecating the parameter; set this only for a provider
+    # that needs it.
+    llm_temperature: float | None = None
+
+    # --- pipeline sizing ---
+    # dials for how much evidence reaches the model. groq's free tier counts
+    # max_tokens against an 8000/minute budget shared by every call, so these
+    # have to come down a long way to run there.
+    select_limit: int = 10
+    repo_render_limit: int = 40
+    selection_max_tokens: int = 400
+    synthesis_max_tokens: int = 3_000
+
     # --- cache ---
     cache_dir: Path = REPO_ROOT / ".cache"
     cache_ttl_seconds: int = 3600
