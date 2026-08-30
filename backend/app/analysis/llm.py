@@ -39,6 +39,14 @@ class LLMRateLimited(LLMError):
     pass
 
 
+# normalised here so nothing above this module handles a litellm object
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: str
+
+
 @dataclass
 class Completion:
     text: str
@@ -48,8 +56,7 @@ class Completion:
     completion_tokens: int
     cost_usd: float | None
     elapsed_ms: float
-    # phase 3 reads this; in phase 2 it is always empty
-    tool_calls: list[Any] = field(default_factory=list)
+    tool_calls: list[ToolCall] = field(default_factory=list)
 
     @property
     def total_tokens(self) -> int:
@@ -113,7 +120,11 @@ async def complete(
         completion_tokens=usage.completion_tokens,
         cost_usd=cost,
         elapsed_ms=elapsed_ms,
-        tool_calls=list(choice.message.tool_calls or []),
+        tool_calls=[
+            ToolCall(id=call.id, name=call.function.name,
+                     arguments=call.function.arguments)
+            for call in (choice.message.tool_calls or [])
+        ],
     )
 
     log.info(

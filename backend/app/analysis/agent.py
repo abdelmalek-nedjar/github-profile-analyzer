@@ -1,0 +1,158 @@
+# the hand-rolled tool-calling loop
+#
+# the model chooses what to fetch instead of following pipeline.py's fixed
+# order. it gathers evidence only -- synthesis.write_analysis still does the
+# writing, so the two paths differ in exactly one thing and can be compared.
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.analysis import prompts, tools
+from app.analysis.llm import Completion, ToolCall, complete
+from app.analysis.synthesis import write_analysis
+from app.config import get_settings
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Step:
+    turn: int
+    tool: str
+    arguments: str
+    result: str
+
+    @property
+    def result_chars(self) -> int:
+        return len(self.result)
+
+
+@dataclass
+class AgentRun:
+    username: str
+    markdown: str
+    steps: list[Step]
+    turns: int
+    stopped_early: bool
+    closing_note: str
+    elapsed_ms: float
+    completions: list[Completion] = field(default_factory=list)
+
+    @property
+    def prompt_tokens(self) -> int:
+        return sum(c.prompt_tokens for c in self.completions)
+
+    @property
+    def completion_tokens(self) -> int:
+        return sum(c.completion_tokens for c in self.completions)
+
+    @property
+    def cost_usd(self) -> float | None:
+        costs = [c.cost_usd for c in self.completions if c.cost_usd is not None]
+        return sum(costs) if costs else None
+
+    @property
+    def tools_called(self) -> list[str]:
+        return [step.tool for step in self.steps]
+
+
+def _assistant_message(completion: Completion) -> dict[str, Any]:
+    # rebuilt from our own Completion rather than passing litellm's object
+    # through, so this module stays free of provider types
+    return {
+        "role": "assistant",
+        "content": completion.text or None,
+        "tool_calls": [
+            {
+                "id": call.id,
+                "type": "function",
+                "function": {"name": call.name, "arguments": call.arguments},
+            }
+            for call in completion.tool_calls
+        ],
+    }
+
+
+def _tool_message(call: ToolCall, result: str) -> dict[str, Any]:
+    return {
+        "role": "tool",
+        "tool_call_id": call.id,
+        "name": call.name,
+        "content": result,
+    }
+
+
+def render_evidence(steps: list[Step], closing_note: str) -> str:
+    blocks = []
+    for step in steps:
+        blocks.append(f"### {step.tool}({step.arguments})\n{step.result}")
+    if closing_note:
+        blocks.append(f"### What the gathering step concluded\n{closing_note}")
+    return "\n\n".join(blocks) if blocks else "(no evidence was gathered)"
+
+
+async def gather(username: str) -> tuple[list[Step], str, bool, list[Completion]]:
+    settings = get_settings()
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": prompts.AGENT_SYSTEM},
+        {"role": "user", "content": f"Gather evidence about the GitHub user `{username}`."},
+    ]
+
+    steps: list[Step] = []
+    completions: list[Completion] = []
+    stopped_early = True
+
+    for turn in range(1, settings.agent_max_turns + 1):
+        completion = await complete(messages, tools=tools.SCHEMAS)
+        completions.append(completion)
+
+        if not completion.tool_calls:
+            stopped_early = False
+            log.info("agent finished after %d turns, %d tool calls", turn, len(steps))
+            return steps, completion.text, stopped_early, completions
+
+        messages.append(_assistant_message(completion))
+
+        results = await asyncio.gather(
+            *(tools.execute(call.name, call.arguments) for call in completion.tool_calls)
+        )
+        for call, result in zip(completion.tool_calls, results, strict=True):
+            steps.append(Step(turn, call.name, call.arguments, result))
+            messages.append(_tool_message(call, result))
+
+        log.info(
+            "turn %d: %s (%d chars back, %d prompt tokens so far)",
+            turn,
+            ", ".join(call.name for call in completion.tool_calls),
+            sum(len(r) for r in results),
+            sum(c.prompt_tokens for c in completions),
+        )
+
+    # the cap is a cost control, so hitting it means synthesise with what we
+    # have rather than fail -- a partial answer beats none
+    log.warning("agent hit the %d turn cap for %s", settings.agent_max_turns, username)
+    return steps, "", stopped_early, completions
+
+
+async def analyze(username: str) -> AgentRun:
+    started = time.perf_counter()
+    steps, closing_note, stopped_early, completions = await gather(username)
+
+    written = await write_analysis(username, render_evidence(steps, closing_note))
+    completions.append(written)
+
+    return AgentRun(
+        username=username,
+        markdown=written.text,
+        steps=steps,
+        turns=len(completions) - 1,
+        stopped_early=stopped_early,
+        closing_note=closing_note,
+        elapsed_ms=(time.perf_counter() - started) * 1000,
+        completions=completions,
+    )

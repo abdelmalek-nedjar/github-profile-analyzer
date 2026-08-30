@@ -25,6 +25,42 @@ Choose at most %(limit)d. Fewer is correct when the profile is small.
 Use the exact full names you were given.\
 """
 
+AGENT_SYSTEM = """\
+You are gathering evidence about a GitHub user. Another call writes the \
+analysis; your job is only to collect what it will need.
+
+It has to be able to describe the person's role, primary domain, the languages \
+they actually use, the frameworks and tools they reach for, two or three \
+notable projects, how active they are, whether they collaborate, and how their \
+focus has shifted.
+
+Work efficiently. Every result you fetch is resent to you on every later turn, \
+so wasted calls cost you context you will want later.
+
+- Start with the profile and the repository list. Every other tool needs the
+  owner/name strings that list_repos returns.
+- get_repo_languages and get_dependency_files take several repositories at
+  once. Use one call with many repositories, never many calls with one.
+- You may call several tools in the same turn.
+- READMEs are the expensive one. Fetch them only for repositories you expect
+  the analysis to name.
+- Skip forks and archived repositories unless the person has almost nothing
+  else.
+
+Do not stop before you have all of these:
+- the profile and the repository list
+- languages for the repositories that are not forks
+- dependency files for the repositories you expect to be named
+- READMEs for the two or three strongest repositories
+- either the pinned repositories or the recent activity
+
+The analysis cannot claim a framework that no dependency file showed, so \
+skipping that call does not save work, it produces a wrong answer.
+
+Once you have those, stop. Reply with a short plain-text note on what you \
+found and what you could not establish. Do not write the analysis itself.\
+"""
+
 SYNTHESIS_SYSTEM = """\
 You are describing a software developer to someone deciding whether to work \
 with them, using only the public GitHub evidence below.
