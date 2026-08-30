@@ -117,8 +117,15 @@ async def analyze(username: str) -> Analysis:
     selected, reason, selection = await _select_repos(profile, repos, pinned, events)
     log.info("selected %d repos for %s: %s", len(selected), username, selected)
 
+    # languages cover every repo shown, not just the selected ones: weighting
+    # them by recency is impossible from a sample chosen for being interesting.
+    # forks are excluded because their bytes are someone else's work.
+    language_targets = [
+        r.full_name for r in repos if not r.fork
+    ][: get_settings().repo_render_limit]
+
     languages, dependencies, readme_texts = await asyncio.gather(
-        client.get_repo_languages_batch(selected),
+        client.get_repo_languages_batch(language_targets),
         client.get_dependency_files(selected),
         asyncio.gather(*(client.get_readme(name) for name in selected)),
     )

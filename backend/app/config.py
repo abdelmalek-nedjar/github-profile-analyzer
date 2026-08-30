@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     # dials for how much evidence reaches the model. groq's free tier counts
     # max_tokens against an 8000/minute budget shared by every call, so these
     # have to come down a long way to run there.
-    select_limit: int = 6
+    select_limit: int = 10
     repo_render_limit: int = 40
     selection_max_tokens: int = 400
     synthesis_max_tokens: int = 3_000

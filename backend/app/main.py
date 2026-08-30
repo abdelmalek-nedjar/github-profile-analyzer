@@ -1,15 +1,33 @@
 # fastapi application
 #
-# phase 1 exposes only /health. analysis endpoints arrive in phase 2, and cors
-# for the next.js dev server in phase 7.
+# phase 2 adds POST /analyze?mode=pipeline. the agent mode arrives in phase 3,
+# streaming in phase 4, cors for the next.js dev server in phase 7.
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
 
+from app.analysis import pipeline
+from app.analysis.llm import LLMError, LLMRateLimited
 from app.config import get_settings
 from app.github import client
+from app.github.client import GitHubError, RateLimited, UserNotFound
+
+# uvicorn configures only its own loggers, so without this the token and cost
+# lines from llm.py never reach the console
+logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
+
+log = logging.getLogger(__name__)
+
+# the username is interpolated into request paths, so a slash or a dot segment
+# here would reach a different github endpoint entirely. pydantic v2 compiles
+# patterns with rust's regex crate, which has no lookahead, so this permits the
+# consecutive hyphens github itself rejects -- those just 404 later.
+USERNAME = r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$"
 
 
 @asynccontextmanager
@@ -19,9 +37,66 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await client.aclose()
 
 
-app = FastAPI(title="GitHub Profile Analyzer", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="GitHub Profile Analyzer", version="0.2.0", lifespan=lifespan)
+
+
+class AnalyzeRequest(BaseModel):
+    username: str = Field(pattern=USERNAME, examples=["octocat"])
+
+
+class AnalyzeResponse(BaseModel):
+    username: str
+    mode: str
+    markdown: str
+    selected: list[str]
+    selection_reason: str
+    repo_count: int
+    llm_calls: int
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd: float | None
+    elapsed_ms: float
 
 
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/analyze")
+async def analyze(
+    request: AnalyzeRequest,
+    mode: Literal["pipeline"] = Query("pipeline"),
+) -> AnalyzeResponse:
+    try:
+        result = await pipeline.analyze(request.username)
+    except UserNotFound as error:
+        raise HTTPException(404, str(error)) from error
+    except (RateLimited, LLMRateLimited) as error:
+        raise HTTPException(429, str(error)) from error
+    except (GitHubError, LLMError) as error:
+        log.exception("analysis failed for %s", request.username)
+        raise HTTPException(502, str(error)) from error
+
+    log.info(
+        "analyzed %s in %.0f ms: %d tokens in, %d out, %s",
+        result.username,
+        result.elapsed_ms,
+        result.prompt_tokens,
+        result.completion_tokens,
+        f"${result.cost_usd:.6f}" if result.cost_usd else "cost unknown",
+    )
+
+    return AnalyzeResponse(
+        username=result.username,
+        mode=mode,
+        markdown=result.markdown,
+        selected=result.selected,
+        selection_reason=result.selection_reason,
+        repo_count=result.repo_count,
+        llm_calls=len(result.completions),
+        prompt_tokens=result.prompt_tokens,
+        completion_tokens=result.completion_tokens,
+        cost_usd=result.cost_usd,
+        elapsed_ms=result.elapsed_ms,
+    )

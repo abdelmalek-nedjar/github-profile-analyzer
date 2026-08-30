@@ -29,6 +29,13 @@ DEPENDENCY_FILENAMES = (  # for framework detection
 
 DEPENDENCY_MAX_CHARS = 4_000
 
+# one analysis fans out over repos x 5 dependency filenames plus a readme each.
+# uncapped that exhausts httpx's 100 connections at about 17 repos; at 20 it
+# survives the pool but github starts answering slowly under the sustained
+# burst. capped here rather than per batch so every caller shares the budget.
+MAX_IN_FLIGHT = 10
+_in_flight = asyncio.Semaphore(MAX_IN_FLIGHT)
+
 _repo_list = TypeAdapter(list[Repo])  # built once, reused
 
 
@@ -63,7 +70,7 @@ def _get_client() -> httpx.AsyncClient:
                 "X-GitHub-Api-Version": "2022-11-28",
                 "User-Agent": "github-profile-analyzer",
             },
-            timeout=20.0,
+            timeout=30.0,  # a queued burst can leave github slow to answer
         )
     return _client
 
@@ -89,7 +96,8 @@ def _raise_for_status(response: httpx.Response, context: str) -> None:
 
 @cached
 async def _get_json(path: str, params: dict[str, Any] | None = None) -> Any:
-    response = await _get_client().get(path, params=params)
+    async with _in_flight:
+        response = await _get_client().get(path, params=params)
     _raise_for_status(response, path)
     return response.json()
 
@@ -97,7 +105,8 @@ async def _get_json(path: str, params: dict[str, Any] | None = None) -> Any:
 @cached
 async def _get_json_or_none(path: str, params: dict[str, Any] | None = None) -> Any:
     # for paths where a 404 is a normal answer, so the none gets cached too
-    response = await _get_client().get(path, params=params)
+    async with _in_flight:
+        response = await _get_client().get(path, params=params)
     if response.status_code == 404:
         return None
     _raise_for_status(response, path)
@@ -107,10 +116,11 @@ async def _get_json_or_none(path: str, params: dict[str, Any] | None = None) -> 
 @cached
 async def _graphql(query: str, variables: dict[str, Any]) -> Any:
     settings = get_settings()
-    response = await _get_client().post(
-        settings.github_graphql_url,
-        json={"query": query, "variables": variables},
-    )
+    async with _in_flight:
+        response = await _get_client().post(
+            settings.github_graphql_url,
+            json={"query": query, "variables": variables},
+        )
     _raise_for_status(response, "graphql")
     body = response.json()
 
