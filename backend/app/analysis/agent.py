@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from app import sse
 from app.analysis import prompts, tools
-from app.analysis.llm import Completion, ToolCall, complete
-from app.analysis.synthesis import write_analysis
+from app.analysis.llm import Completion, Finished, ToolCall, complete, stream_complete
+from app.analysis.synthesis import stream_analysis, write_analysis
 from app.config import get_settings
 
 log = logging.getLogger(__name__)
@@ -155,4 +157,58 @@ async def analyze(username: str) -> AgentRun:
         closing_note=closing_note,
         elapsed_ms=(time.perf_counter() - started) * 1000,
         completions=completions,
+    )
+
+
+async def stream(username: str) -> AsyncIterator[str]:
+    settings = get_settings()
+    yield sse.start(username, "agent")
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": prompts.AGENT_SYSTEM},
+        {"role": "user", "content": f"Gather evidence about the GitHub user `{username}`."},
+    ]
+    steps: list[Step] = []
+    completions: list[Completion] = []
+    closing_note = ""
+
+    for turn in range(1, settings.agent_max_turns + 1):
+        completion = None
+        # the gathering turns emit no text-delta: whatever the model writes here
+        # is it reasoning aloud, not the analysis
+        async for event in stream_complete(messages, tools=tools.SCHEMAS):
+            if isinstance(event, Finished):
+                completion = event.completion
+        completions.append(completion)
+
+        if not completion.tool_calls:
+            closing_note = completion.text
+            break
+
+        messages.append(_assistant_message(completion))
+        for call in completion.tool_calls:
+            yield sse.tool_call(call.id, call.name, call.arguments)
+
+        results = await asyncio.gather(
+            *(tools.execute(call.name, call.arguments) for call in completion.tool_calls)
+        )
+        for call, result in zip(completion.tool_calls, results, strict=True):
+            steps.append(Step(turn, call.name, call.arguments, result))
+            messages.append(_tool_message(call, result))
+            yield sse.tool_result(call.id, call.name, result)
+    else:
+        log.warning("agent hit the %d turn cap for %s", settings.agent_max_turns, username)
+
+    async for event in stream_analysis(username, render_evidence(steps, closing_note)):
+        if isinstance(event, Finished):
+            completions.append(event.completion)
+        else:
+            yield sse.text_delta(event.text)
+
+    yield sse.finish(
+        llm_calls=len(completions),
+        prompt_tokens=sum(c.prompt_tokens for c in completions),
+        completion_tokens=sum(c.completion_tokens for c in completions),
+        cost_usd=sum(c.cost_usd or 0.0 for c in completions) or None,
+        tools_called=[step.tool for step in steps],
     )

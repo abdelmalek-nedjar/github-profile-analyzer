@@ -1,0 +1,161 @@
+# the /analyze/stream endpoint, driving the real loop with the model stubbed
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.analysis import agent, llm, pipeline
+from app.github.client import UserNotFound
+from app.main import app
+
+
+def completion(text="", tool_calls=(), prompt_tokens=100, completion_tokens=20, cost=0.001):
+    return llm.Completion(
+        text=text,
+        model="test/model",
+        finish_reason="tool_calls" if tool_calls else "stop",
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        cost_usd=cost,
+        elapsed_ms=1.0,
+        tool_calls=list(tool_calls),
+    )
+
+
+def call(name, id="c1"):
+    return llm.ToolCall(id=id, name=name, arguments='{"username": "u"}')
+
+
+def events(*items):
+    async def gen(*args, **kwargs):
+        for item in items:
+            yield item
+
+    return gen
+
+
+@pytest.fixture
+def stream_client(monkeypatch):
+    # turn 1 asks for a tool, turn 2 stops; then synthesis streams two chunks
+    turns = [
+        [llm.TextChunk("thinking out loud"),
+         llm.Finished(completion(text="thinking out loud",
+                                 tool_calls=[call("list_repos")]))],
+        [llm.Finished(completion(text="gathered enough"))],
+    ]
+
+    async def fake_stream_complete(messages, **kwargs):
+        for item in turns.pop(0):
+            yield item
+
+    async def fake_synthesis(messages, **kwargs):
+        yield llm.TextChunk("Hello ")
+        yield llm.TextChunk("world.")
+        yield llm.Finished(completion(text="Hello world.", prompt_tokens=500,
+                                      completion_tokens=40, cost=0.002))
+
+    async def fake_execute(name, arguments):
+        return '[{"name": "repo"}]'
+
+    monkeypatch.setattr(agent, "stream_complete", fake_stream_complete)
+    monkeypatch.setattr("app.analysis.synthesis.stream_complete", fake_synthesis)
+    monkeypatch.setattr(agent.tools, "execute", fake_execute)
+    with TestClient(app) as client:
+        yield client
+
+
+def parts(response):
+    out = []
+    for line in response.text.splitlines():
+        if line.startswith("data: "):
+            out.append(json.loads(line[6:]))
+    return out
+
+
+def test_content_type_is_event_stream(stream_client):
+    r = stream_client.post("/analyze/stream?mode=agent", json={"username": "octocat"})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/event-stream")
+
+
+def test_buffering_is_disabled(stream_client):
+    # without this a proxy delivers the whole stream at once and it looks broken
+    r = stream_client.post("/analyze/stream?mode=agent", json={"username": "octocat"})
+    assert r.headers["x-accel-buffering"] == "no"
+    assert r.headers["cache-control"] == "no-cache"
+
+
+def test_parts_arrive_in_the_order_the_plan_requires(stream_client):
+    r = stream_client.post("/analyze/stream?mode=agent", json={"username": "octocat"})
+    kinds = [p["type"] for p in parts(r)]
+    assert kinds[0] == "start"
+    assert kinds[-1] == "finish"
+    assert kinds.index("tool-call") < kinds.index("tool-result")
+    assert kinds.index("tool-result") < kinds.index("text-delta")
+
+
+def test_gathering_turns_emit_no_text_delta(stream_client):
+    # turn 1's model text was "thinking out loud" -- reasoning, not the analysis
+    r = stream_client.post("/analyze/stream?mode=agent", json={"username": "octocat"})
+    deltas = [p["delta"] for p in parts(r) if p["type"] == "text-delta"]
+    assert "".join(deltas) == "Hello world."
+    assert "thinking out loud" not in "".join(deltas)
+
+
+def test_tool_call_and_result_share_an_id(stream_client):
+    found = parts(stream_client.post("/analyze/stream?mode=agent",
+                                     json={"username": "octocat"}))
+    call_part = next(p for p in found if p["type"] == "tool-call")
+    result_part = next(p for p in found if p["type"] == "tool-result")
+    assert call_part["toolCallId"] == result_part["toolCallId"] == "c1"
+    assert call_part["toolName"] == "list_repos"
+
+
+def test_finish_carries_the_totals(stream_client):
+    finish = parts(stream_client.post("/analyze/stream?mode=agent",
+                                      json={"username": "octocat"}))[-1]
+    assert finish["llm_calls"] == 3          # two gathering turns plus synthesis
+    assert finish["prompt_tokens"] == 700    # 100 + 100 + 500
+    assert finish["tools_called"] == ["list_repos"]
+
+
+def test_mode_defaults_to_agent(stream_client):
+    found = parts(stream_client.post("/analyze/stream", json={"username": "octocat"}))
+    assert found[0]["mode"] == "agent"
+
+
+def test_unknown_mode_is_rejected(stream_client):
+    r = stream_client.post("/analyze/stream?mode=wat", json={"username": "octocat"})
+    assert r.status_code == 422
+
+
+def test_bad_username_is_rejected_before_the_stream_opens(stream_client):
+    r = stream_client.post("/analyze/stream", json={"username": "has/slash"})
+    assert r.status_code == 422
+    assert not r.text.startswith("data:")
+
+
+def test_a_failure_mid_stream_becomes_an_error_part(monkeypatch):
+    # 200 and the headers are already sent, so there is no status code left to use
+    async def exploding(username):
+        yield 'data: {"type": "start"}\n\n'
+        raise UserNotFound("Not found: /users/ghost")
+
+    monkeypatch.setattr(agent, "stream", exploding)
+    with TestClient(app) as client:
+        r = client.post("/analyze/stream?mode=agent", json={"username": "ghost"})
+    assert r.status_code == 200
+    last = parts(r)[-1]
+    assert last["type"] == "error"
+    assert "ghost" in last["message"]
+
+
+def test_pipeline_mode_streams_too(monkeypatch):
+    async def fake_pipeline_stream(username):
+        yield '{"x": 1}'
+
+    monkeypatch.setattr(pipeline, "stream", fake_pipeline_stream)
+    with TestClient(app) as client:
+        r = client.post("/analyze/stream?mode=pipeline", json={"username": "octocat"})
+    assert r.status_code == 200
