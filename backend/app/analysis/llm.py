@@ -77,7 +77,11 @@ async def complete(
 ) -> Completion:
     settings = get_settings()
     model = model or settings.llm_model
+    temperature = settings.llm_temperature if temperature is None else temperature
     started = time.perf_counter()
+
+    # omitted entirely when unset: gemini 3 deprecates it and wants its own default
+    optional = {} if temperature is None else {"temperature": temperature}
 
     try:
         response = await acompletion(
@@ -86,7 +90,7 @@ async def complete(
             messages=messages,
             tools=tools,
             max_tokens=max_tokens or settings.llm_max_tokens,
-            temperature=settings.llm_temperature if temperature is None else temperature,
+            **optional,
         )
     except RateLimitError as error:
         raise LLMRateLimited(f"{model}: {error}") from error
