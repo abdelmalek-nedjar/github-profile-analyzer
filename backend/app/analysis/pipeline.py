@@ -10,11 +10,13 @@ import json
 import logging
 import re
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
+from app import sse
 from app.analysis import prompts
-from app.analysis.llm import Completion, complete
-from app.analysis.synthesis import write_analysis
+from app.analysis.llm import Completion, Finished, complete
+from app.analysis.synthesis import stream_analysis, write_analysis
 from app.config import get_settings
 from app.github import client
 from app.github.models import ActivityEvent, PinnedRepo, Repo, UserProfile
@@ -145,4 +147,56 @@ async def analyze(username: str) -> Analysis:
         repo_count=len(repos),
         elapsed_ms=(time.perf_counter() - started) * 1000,
         completions=[selection, written],
+    )
+
+
+async def _deep_fetch(repos, selected):
+    language_targets = [r.full_name for r in repos if not r.fork][
+        : get_settings().repo_render_limit
+    ]
+    languages, dependencies, readme_texts = await asyncio.gather(
+        client.get_repo_languages_batch(language_targets),
+        client.get_dependency_files(selected),
+        asyncio.gather(*(client.get_readme(name) for name in selected)),
+    )
+    return languages, dependencies, dict(zip(selected, readme_texts, strict=True))
+
+
+async def stream(username: str) -> AsyncIterator[str]:
+    yield sse.start(username, "pipeline")
+    completions: list[Completion] = []
+
+    # the fetches are not model-chosen here, but they are the same work the
+    # agent announces, so the client can render one kind of event either way
+    yield sse.tool_call("fixed-fetch", "fetch_profile_and_repos", f'{{"username": "{username}"}}')
+    profile, repos, pinned, events = await _fetch_fixed(username)
+    yield sse.tool_result(
+        "fixed-fetch", "fetch_profile_and_repos",
+        f"{len(repos)} repos, {len(pinned)} pinned, {len(events)} events",
+    )
+
+    selected, reason, selection = await _select_repos(profile, repos, pinned, events)
+    completions.append(selection)
+    yield sse.tool_call("selection", "select_repos", json.dumps({"reason": reason}))
+
+    languages, dependencies, readmes = await _deep_fetch(repos, selected)
+    yield sse.tool_result("selection", "select_repos", json.dumps(selected))
+
+    evidence = prompts.synthesis_user_prompt(
+        profile, repos, pinned, events, languages, dependencies, readmes,
+        get_settings().repo_render_limit,
+    )
+    async for event in stream_analysis(username, evidence):
+        if isinstance(event, Finished):
+            completions.append(event.completion)
+        else:
+            yield sse.text_delta(event.text)
+
+    yield sse.finish(
+        llm_calls=len(completions),
+        prompt_tokens=sum(c.prompt_tokens for c in completions),
+        completion_tokens=sum(c.completion_tokens for c in completions),
+        cost_usd=sum(c.cost_usd or 0.0 for c in completions) or None,
+        selected=selected,
+        repo_count=len(repos),
     )

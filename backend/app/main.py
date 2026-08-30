@@ -9,8 +9,10 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app import sse
 from app.analysis import agent, pipeline
 from app.analysis.llm import LLMError, LLMRateLimited
 from app.config import get_settings
@@ -113,4 +115,35 @@ async def analyze(
         turns=getattr(result, "turns", None),
         tools_called=getattr(result, "tools_called", []),
         stopped_early=getattr(result, "stopped_early", None),
+    )
+
+
+# a stream has already sent 200 and its headers by the time anything can fail,
+# so a failure has to travel as a part rather than a status code
+async def _guarded(source):
+    try:
+        async for frame in source:
+            yield frame
+    except (GitHubError, LLMError) as error:
+        log.warning("stream failed: %s", error)
+        yield sse.error(str(error))
+    except Exception as error:
+        log.exception("stream failed unexpectedly")
+        yield sse.error(f"{type(error).__name__}: {error}")
+
+
+@app.post("/analyze/stream")
+async def analyze_stream(
+    request: AnalyzeRequest,
+    mode: Literal["pipeline", "agent"] = Query("agent"),
+) -> StreamingResponse:
+    return StreamingResponse(
+        _guarded(MODES[mode].stream(request.username)),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            # nginx and friends will happily buffer a whole stream otherwise
+            "X-Accel-Buffering": "no",
+        },
     )
