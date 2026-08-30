@@ -11,7 +11,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.analysis import pipeline
+from app.analysis import agent, pipeline
 from app.analysis.llm import LLMError, LLMRateLimited
 from app.config import get_settings
 from app.github import client
@@ -37,7 +37,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await client.aclose()
 
 
-app = FastAPI(title="GitHub Profile Analyzer", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="GitHub Profile Analyzer", version="0.3.0", lifespan=lifespan)
+
+# modules rather than functions, so the lookup happens per request. both
+# expose analyze() returning markdown plus the same token and cost totals;
+# what differs is how the evidence was chosen.
+MODES = {"pipeline": pipeline, "agent": agent}
 
 
 class AnalyzeRequest(BaseModel):
@@ -48,14 +53,19 @@ class AnalyzeResponse(BaseModel):
     username: str
     mode: str
     markdown: str
-    selected: list[str]
-    selection_reason: str
-    repo_count: int
     llm_calls: int
     prompt_tokens: int
     completion_tokens: int
     cost_usd: float | None
     elapsed_ms: float
+    # pipeline only
+    selected: list[str] = []
+    selection_reason: str = ""
+    repo_count: int | None = None
+    # agent only
+    turns: int | None = None
+    tools_called: list[str] = []
+    stopped_early: bool | None = None
 
 
 @app.get("/health")
@@ -66,10 +76,10 @@ async def health() -> dict[str, str]:
 @app.post("/analyze")
 async def analyze(
     request: AnalyzeRequest,
-    mode: Literal["pipeline"] = Query("pipeline"),
+    mode: Literal["pipeline", "agent"] = Query("pipeline"),
 ) -> AnalyzeResponse:
     try:
-        result = await pipeline.analyze(request.username)
+        result = await MODES[mode].analyze(request.username)
     except UserNotFound as error:
         raise HTTPException(404, str(error)) from error
     except (RateLimited, LLMRateLimited) as error:
@@ -79,8 +89,9 @@ async def analyze(
         raise HTTPException(502, str(error)) from error
 
     log.info(
-        "analyzed %s in %.0f ms: %d tokens in, %d out, %s",
+        "analyzed %s via %s in %.0f ms: %d tokens in, %d out, %s",
         result.username,
+        mode,
         result.elapsed_ms,
         result.prompt_tokens,
         result.completion_tokens,
@@ -91,12 +102,15 @@ async def analyze(
         username=result.username,
         mode=mode,
         markdown=result.markdown,
-        selected=result.selected,
-        selection_reason=result.selection_reason,
-        repo_count=result.repo_count,
         llm_calls=len(result.completions),
         prompt_tokens=result.prompt_tokens,
         completion_tokens=result.completion_tokens,
         cost_usd=result.cost_usd,
         elapsed_ms=result.elapsed_ms,
+        selected=getattr(result, "selected", []),
+        selection_reason=getattr(result, "selection_reason", ""),
+        repo_count=getattr(result, "repo_count", None),
+        turns=getattr(result, "turns", None),
+        tools_called=getattr(result, "tools_called", []),
+        stopped_early=getattr(result, "stopped_early", None),
     )

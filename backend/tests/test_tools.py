@@ -1,0 +1,139 @@
+# tool schemas, dispatch, and the rule that execute never raises
+
+import json
+
+import pytest
+
+from app.analysis import tools
+from app.github.client import RateLimited, UserNotFound
+from tests.test_prompts import PROFILE, REPO
+
+
+def test_every_schema_is_shaped_the_way_providers_expect():
+    for schema in tools.SCHEMAS:
+        assert schema["type"] == "function"
+        fn = schema["function"]
+        assert fn["name"] and fn["description"]
+        assert fn["parameters"]["type"] == "object"
+        assert fn["parameters"]["required"]
+
+
+def test_dispatch_covers_every_schema_and_nothing_else():
+    assert set(tools.NAMES) == set(tools.DISPATCH)
+
+
+def test_all_eight_plan_tools_are_present():
+    assert set(tools.NAMES) == {
+        "get_user_profile", "list_repos", "get_repo_languages",
+        "get_dependency_files", "get_readme", "get_pinned_repos",
+        "get_recent_activity", "search_user_pull_requests",
+    }
+
+
+def test_batched_tools_take_a_list():
+    for name in ("get_repo_languages", "get_dependency_files"):
+        schema = next(s for s in tools.SCHEMAS if s["function"]["name"] == name)
+        assert schema["function"]["parameters"]["properties"]["full_names"]["type"] == "array"
+
+
+def test_descriptions_warn_about_the_expensive_tools():
+    by_name = {s["function"]["name"]: s["function"]["description"] for s in tools.SCHEMAS}
+    assert "expensive" in by_name["get_readme"].lower()
+    assert "rate limited" in by_name["search_user_pull_requests"].lower()
+
+
+# --- execute -------------------------------------------------------------
+
+
+async def test_pydantic_results_become_json(monkeypatch):
+    monkeypatch.setitem(tools.DISPATCH, "get_user_profile", _returning(PROFILE))
+    out = json.loads(await tools.execute("get_user_profile", '{"username": "octocat"}'))
+    assert out["login"] == "octocat"
+
+
+async def test_lists_of_models_become_json(monkeypatch):
+    monkeypatch.setitem(tools.DISPATCH, "list_repos", _returning([REPO, REPO]))
+    out = json.loads(await tools.execute("list_repos", '{"username": "u"}'))
+    assert len(out) == 2
+    assert out[0]["full_name"] == "sindresorhus/ky"
+
+
+async def test_plain_dicts_pass_through(monkeypatch):
+    monkeypatch.setitem(tools.DISPATCH, "get_repo_languages",
+                        _returning({"u/a": {"Python": 1}}))
+    out = json.loads(await tools.execute("get_repo_languages", '{"full_names": ["u/a"]}'))
+    assert out == {"u/a": {"Python": 1}}
+
+
+async def test_none_result_is_json_null(monkeypatch):
+    monkeypatch.setitem(tools.DISPATCH, "get_readme", _returning(None))
+    assert await tools.execute("get_readme", '{"full_name": "u/a"}') == "null"
+
+
+# every one of these must come back as a readable result, never an exception --
+# a dead tool call should not end the analysis
+async def test_unknown_tool_name():
+    out = json.loads(await tools.execute("no_such_tool", "{}"))
+    assert "no such tool" in out["error"]
+
+
+async def test_malformed_arguments():
+    out = json.loads(await tools.execute("get_user_profile", "{not json"))
+    assert "not valid json" in out["error"]
+
+
+async def test_wrong_argument_names(monkeypatch):
+    async def strict(username):
+        return PROFILE
+
+    monkeypatch.setitem(tools.DISPATCH, "get_user_profile", strict)
+    out = json.loads(await tools.execute("get_user_profile", '{"user": "octocat"}'))
+    assert "wrong arguments" in out["error"]
+
+
+async def test_github_failure_becomes_a_result(monkeypatch):
+    monkeypatch.setitem(tools.DISPATCH, "get_user_profile", _raising(UserNotFound("gone")))
+    out = json.loads(await tools.execute("get_user_profile", '{"username": "ghost"}'))
+    assert out["error"] == "UserNotFound: gone"
+
+
+async def test_rate_limit_becomes_a_result_too(monkeypatch):
+    monkeypatch.setitem(tools.DISPATCH, "list_repos", _raising(RateLimited("exhausted")))
+    out = json.loads(await tools.execute("list_repos", '{"username": "u"}'))
+    assert "RateLimited" in out["error"]
+
+
+async def test_empty_arguments_are_treated_as_no_arguments(monkeypatch):
+    async def strict(username):
+        return PROFILE
+
+    monkeypatch.setitem(tools.DISPATCH, "get_user_profile", strict)
+    out = json.loads(await tools.execute("get_user_profile", ""))
+    assert "wrong arguments" in out["error"]  # username is required
+
+
+async def test_results_are_truncated(monkeypatch):
+    monkeypatch.setattr(tools.get_settings(), "tool_result_max_chars", 200, raising=False)
+    monkeypatch.setitem(tools.DISPATCH, "get_readme", _returning("x" * 9_000))
+    out = await tools.execute("get_readme", '{"full_name": "u/a"}')
+    assert len(out) < 300
+    assert out.endswith("...[truncated]")
+
+
+@pytest.mark.parametrize("name", tools.NAMES)
+def test_every_dispatch_target_is_callable(name):
+    assert callable(tools.DISPATCH[name])
+
+
+def _returning(value):
+    async def fake(**kwargs):
+        return value
+
+    return fake
+
+
+def _raising(error):
+    async def fake(**kwargs):
+        raise error
+
+    return fake
