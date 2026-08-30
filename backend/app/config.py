@@ -31,6 +31,18 @@ class Settings(BaseSettings):
     groq_api_key: str | None = None
     groq_base_url: str = "https://api.groq.com/openai/v1"
 
+    # --- llm ---
+    # litellm routes on the model prefix, so "groq/..." vs "gemini/..." picks
+    # the provider too. swapping both is one change here.
+    llm_model: str = "groq/qwen/qwen3.8-27b"
+    # kept separate on purpose: if phase 5's evals say the final write-up needs
+    # a stronger model, that is this line and nothing else.
+    synthesis_model: str = "groq/qwen/qwen3.8-27b"
+    llm_max_tokens: int = 4_000
+    # 0.3 suits qwen. gemini 3 warns that anything under 1.0 degrades its
+    # reasoning, and is deprecating the parameter -- raise this when switching.
+    llm_temperature: float = 0.3
+
     # --- cache ---
     cache_dir: Path = REPO_ROOT / ".cache"
     cache_ttl_seconds: int = 3600

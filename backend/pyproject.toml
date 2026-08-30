@@ -9,6 +9,7 @@ dependencies = [
     "httpx>=0.27",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
+    "litellm==1.98.0",  # pinned: litellm ships breaking changes between minors
 ]
 
 # The LLM client lands here once the framework is chosen (Phase 2).

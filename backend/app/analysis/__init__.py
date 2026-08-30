@@ -1,10 +1,9 @@
 # analysis layer -- the llm half of the application
 #
-# intentionally empty. the client framework (openai sdk against gemini's
-# openai-compatible endpoint, vs litellm) is still undecided, and no dependency
-# has been added for it yet.
+# litellm is the client framework. llm.py is the only module that imports it.
 #
-# planned modules (PLAN.md, phases 2-4):
+# modules (PLAN.md, phases 2-4):
+#     llm.py        the one place a model is called
 #     tools.py      tool schemas + dispatch table
 #     pipeline.py   fixed-fetch two-call chain
 #     agent.py      hand-rolled tool-calling loop
