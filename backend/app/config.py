@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     selection_max_tokens: int = 400
     synthesis_max_tokens: int = 3_000
 
+    # --- agent loop ---
+    # every tool result is resent on every later turn, so both of these are
+    # really cost controls rather than safety rails
+    agent_max_turns: int = 8
+    tool_result_max_chars: int = 6_000
+
     # --- cache ---
     cache_dir: Path = REPO_ROOT / ".cache"
     cache_ttl_seconds: int = 3600
