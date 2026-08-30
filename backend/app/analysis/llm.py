@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
 import litellm
-from litellm import acompletion
+from litellm import acompletion, cost_per_token
 from litellm.exceptions import RateLimitError
 
 from app.config import get_settings
@@ -137,3 +138,145 @@ async def complete(
         completion.finish_reason,
     )
     return completion
+
+
+# --- streaming ------------------------------------------------------------
+
+
+@dataclass
+class TextChunk:
+    text: str
+
+
+@dataclass
+class Finished:
+    completion: Completion
+
+
+StreamEvent = TextChunk | Finished
+
+
+def _merge_tool_call_delta(parts: dict[int, dict[str, str]], delta: Any) -> None:
+    # neither gemini nor groq currently fragments a tool call, but the openai
+    # contract allows it: id and name arrive once, arguments accumulate across
+    # chunks, and index says which call each fragment belongs to
+    for call in delta.tool_calls or []:
+        slot = parts.setdefault(
+            getattr(call, "index", 0) or 0, {"id": "", "name": "", "arguments": ""}
+        )
+        if call.id:
+            slot["id"] = call.id
+        function = getattr(call, "function", None)
+        if function is None:
+            continue
+        if function.name:
+            slot["name"] = function.name
+        if function.arguments:
+            slot["arguments"] += function.arguments
+
+
+async def stream_complete(
+    messages: list[dict[str, Any]],
+    *,
+    model: str | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    max_tokens: int | None = None,
+    temperature: float | None = None,
+) -> AsyncIterator[StreamEvent]:
+    settings = get_settings()
+    model = model or settings.llm_model
+    temperature = settings.llm_temperature if temperature is None else temperature
+    optional = {} if temperature is None else {"temperature": temperature}
+    started = time.perf_counter()
+
+    try:
+        stream = await acompletion(
+            model=model,
+            api_key=_api_key_for(model),
+            messages=messages,
+            tools=tools,
+            max_tokens=max_tokens or settings.llm_max_tokens,
+            stream=True,
+            stream_options={"include_usage": True},
+            **optional,
+        )
+    except RateLimitError as error:
+        raise LLMRateLimited(f"{model}: {error}") from error
+    except LLMError:
+        raise
+    except Exception as error:
+        raise LLMError(f"{model}: {type(error).__name__}: {error}") from error
+
+    text: list[str] = []
+    parts: dict[int, dict[str, str]] = {}
+    finish_reason = "stop"
+    prompt_tokens = completion_tokens = 0
+    cost: float | None = None
+
+    try:
+        async for chunk in stream:
+            usage = getattr(chunk, "usage", None)
+            if usage:
+                prompt_tokens = usage.prompt_tokens or prompt_tokens
+                completion_tokens = usage.completion_tokens or completion_tokens
+            cost = (getattr(chunk, "_hidden_params", None) or {}).get("response_cost") or cost
+
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            if choice.finish_reason:
+                finish_reason = choice.finish_reason
+
+            delta = getattr(choice, "delta", None)
+            if delta is None:
+                continue
+            if delta.content:
+                text.append(delta.content)
+                yield TextChunk(delta.content)
+            if getattr(delta, "tool_calls", None):
+                _merge_tool_call_delta(parts, delta)
+    except RateLimitError as error:
+        raise LLMRateLimited(f"{model}: {error}") from error
+    except Exception as error:
+        raise LLMError(f"{model}: {type(error).__name__}: {error}") from error
+
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    tool_calls = [
+        ToolCall(id=slot["id"], name=slot["name"], arguments=slot["arguments"])
+        for _, slot in sorted(parts.items())
+        if slot["name"]
+    ]
+
+    if not prompt_tokens:
+        log.warning("%s streamed without usage; token totals will be short", model)
+
+    # streamed chunks carry no _hidden_params, so the price litellm normally
+    # hands back has to be computed from the usage totals instead
+    if cost is None and prompt_tokens:
+        try:
+            prompt_cost, completion_cost = cost_per_token(
+                model=model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
+            cost = prompt_cost + completion_cost
+        except Exception as error:
+            log.warning("no price for %s: %s", model, error)
+
+    completion = Completion(
+        text="".join(text),
+        model=model,
+        finish_reason=finish_reason,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        cost_usd=cost,
+        elapsed_ms=elapsed_ms,
+        tool_calls=tool_calls,
+    )
+    log.info(
+        "llm %s (stream) in=%d out=%d cost=%s %.0f ms finish=%s calls=%d",
+        model, prompt_tokens, completion_tokens,
+        f"${cost:.6f}" if cost is not None else "n/a",
+        elapsed_ms, finish_reason, len(tool_calls),
+    )
+    yield Finished(completion)
