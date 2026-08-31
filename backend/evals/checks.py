@@ -52,7 +52,7 @@ _LEVEL_DECLINED = re.compile(
     re.I,
 )
 _RATIONALE_CUES = re.compile(
-    r"\b(because|reasoning|evidence|supports?|suggests?|indicates?|"
+    r"\b(because|reasoning|evidence|support\w*|suggests?|indicates?|"
     r"change my mind|demonstrat\w+|hallmark|shows?|since|"
     r"does not represent|it is not)\b",
     re.I,
@@ -60,9 +60,10 @@ _RATIONALE_CUES = re.compile(
 _CONFIDENCE_CUES = re.compile(
     r"\b(private|employer|internal|not visible|invisible|only the public)\b", re.I
 )
-# the count is often emphasised and thousands-separated, so "**1,140** public
-# repositories" has to match as readily as "54 public repositories"
-_REPO_COUNT = re.compile(r"\b(\d[\d,]{0,6})[*_]*\s+(?:public\s+)?repositor", re.I)
+# the count is emphasised, thousands-separated and qualified in whatever word
+# the model picked, so "**1,140** public repositories" and "8 total
+# repositories" both have to match as readily as "54 repositories"
+_REPO_COUNT = re.compile(r"\b(\d[\d,]{0,6})[*_]*\s+(?:\w+\s+){0,2}repositor", re.I)
 
 _SHIFT_CLAIM = re.compile(
     r"\b(shift(?:ed|ing)?|pivot(?:ed|ing)?|transition(?:ed|ing)?|moved)\b"

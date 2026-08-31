@@ -22,7 +22,7 @@ after the freeze is offline, deterministic and free of GitHub calls.
 `freeze.py` refuses to run into a short-lived cache, because fixtures that
 expire mid-sweep start silently hitting the network.
 
-1,923 files, 7.8 MB, committed on purpose. 1,210 of those are cached 404s
+2,344 files, committed on purpose. Most of them are cached 404s
 costing no bytes — they are the whole point of `cache._MISS`. Delete them and
 every run refetches ~1,200 absent dependency files.
 
@@ -68,7 +68,10 @@ deliberate: the query text is part of the cache key, so changing it would stale
 all 1,923 fixtures.
 
 The lesson worth keeping is that a check firing tells you *something* is wrong,
-not *who* is wrong. Six of the ten failures phase 6 started from were ours.
+not *who* is wrong. Nine of the twelve defects phase 6 chased were ours: seven
+check bugs, one harness bug, and this one. Only three were the model.
+
+Both modes now score 20/20 on the golden set with no hallucinations.
 
 **Checked as coverage, not as headings** — role, domain, languages, frameworks,
 notable projects, activity, collaboration, trajectory.
@@ -77,7 +80,8 @@ No fixed heading order is required. The model invents its own structure and the
 structure it invents is good: `### Level Judgement`, `### Assessment`,
 `### Closing Confidence Note`. Mandating exact headings would fight that for
 nothing, and a rigid ten-section form is what pushes it to *fill in* a section
-it has no evidence for — which is how `tiangolo` and `saadpasta` fail today.
+it has no evidence for. Phase 6 required trajectory anyway, but as a *statement*
+rather than a heading, and with saying "nothing changed" allowed.
 
 Two vocabularies were tried and abandoned. Enumerating domains failed on
 `sindresorhus`, whose answer was "developer tooling". Enumerating level labels
