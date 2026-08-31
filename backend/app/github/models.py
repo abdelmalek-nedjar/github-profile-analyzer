@@ -51,6 +51,14 @@ class PinnedRepo(BaseModel):
     language: str | None = None
     topics: list[str] = Field(default_factory=list)
 
+    # you can pin anyone's repository. swyxio pins smol-ai/developer, and the
+    # bare name made the analysis credit it to him. the owner is in the url.
+    @property
+    def full_name(self) -> str:
+        # scheme, host, owner, name -- anything shorter is not a repo url
+        parts = [p for p in self.url.split("/") if p]
+        return "/".join(parts[-2:]) if len(parts) >= 4 else self.name
+
 
 class PullRequestSummary(BaseModel):
     # pull request the user authored, from `/search/issues`.

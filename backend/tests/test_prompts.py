@@ -120,10 +120,13 @@ def test_selection_prompt_carries_the_limit():
     assert "Choose at most 4." in prompts.SELECT_SYSTEM % {"limit": 4}
 
 
-def test_synthesis_prompt_states_the_two_hard_requirements():
+def test_synthesis_prompt_states_the_three_hard_requirements():
     assert "Never state a level bare" in prompts.SYNTHESIS_SYSTEM
-    assert "Never invent one" in prompts.SYNTHESIS_SYSTEM
+    assert "spelled exactly that way" in prompts.SYNTHESIS_SYSTEM
     assert "private and employer repositories are invisible" in prompts.SYNTHESIS_SYSTEM
+    # trajectory went missing on four runs while it read "if it has"
+    assert "A statement about trajectory" in prompts.SYNTHESIS_SYSTEM
+    assert "a steady focus is a finding" in prompts.SYNTHESIS_SYSTEM
 
 
 def test_synthesis_prompt_includes_every_section():
@@ -146,3 +149,13 @@ def test_selection_prompt_omits_the_expensive_sections():
 def test_pinned_renders_null_language():
     pinned = PinnedRepo(name="awesome", url="https://x", stargazer_count=5, language=None)
     assert "awesome | -" in prompts.render_pinned([pinned])
+
+
+def test_pinned_shows_the_owner():
+    # you can pin anyone's repo. rendering the bare name credited
+    # smol-ai/developer to swyxio, and the eval called it a hallucination.
+    theirs = PinnedRepo(name="ai-notes", url="https://github.com/swyxio/ai-notes")
+    someone_elses = PinnedRepo(name="developer", url="https://github.com/smol-ai/developer")
+    body = prompts.render_pinned([theirs, someone_elses])
+    assert "swyxio/ai-notes" in body
+    assert "smol-ai/developer" in body

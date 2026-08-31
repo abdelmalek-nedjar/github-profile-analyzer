@@ -22,7 +22,7 @@ after the freeze is offline, deterministic and free of GitHub calls.
 `freeze.py` refuses to run into a short-lived cache, because fixtures that
 expire mid-sweep start silently hitting the network.
 
-1,923 files, 7.8 MB, committed on purpose. 1,210 of those are cached 404s
+2,344 files, committed on purpose. Most of them are cached 404s
 costing no bytes — they are the whole point of `cache._MISS`. Delete them and
 every run refetches ~1,200 absent dependency files.
 
@@ -44,10 +44,34 @@ about sixty, the ten sections split in two.
   it is a better answer than a forced one.
 - **A confidence note** giving the repository count and stating that private
   and employer repositories are invisible.
+- **A statement about trajectory**, added in phase 6. Saying the focus never
+  changed counts; saying nothing does not. It was optional before — the bullet
+  ended "if it has" — and it went missing on four runs across three profiles
+  while the two requirements above never went missing once.
 - **Every named repository must exist.** A fabricated one is a hard fail, and
   this is the only check that catches the model being confidently wrong rather
-  than merely thin. It has already caught one: `swyxio/developer`, described in
-  detail, does not exist.
+  than merely thin.
+
+### The `swyxio/developer` catch was our bug, not the model's
+
+Phase 5 recorded this as proof the citation check works. It half was. The check
+fired correctly; the conclusion drawn from it was wrong.
+
+`pinnedItems` returns whatever a user pinned, **including repositories they do
+not own**. The GraphQL query asked for `name`, not `nameWithOwner`, so
+`render_pinned` handed the model `developer` and `react` as bare names. It was
+reading the evidence correctly — the evidence was wrong. Two of swyxio's five
+pinned repos belong to other people, one of them a 47k-star cheatsheet.
+`PinnedRepo.full_name` now derives the owner from the url, which the model
+already had. Deriving it rather than adding `nameWithOwner` to the query is
+deliberate: the query text is part of the cache key, so changing it would stale
+all 1,923 fixtures.
+
+The lesson worth keeping is that a check firing tells you *something* is wrong,
+not *who* is wrong. Nine of the twelve defects phase 6 chased were ours: seven
+check bugs, one harness bug, and this one. Only three were the model.
+
+Both modes now score 20/20 on the golden set with no hallucinations.
 
 **Checked as coverage, not as headings** — role, domain, languages, frameworks,
 notable projects, activity, collaboration, trajectory.
@@ -56,7 +80,8 @@ No fixed heading order is required. The model invents its own structure and the
 structure it invents is good: `### Level Judgement`, `### Assessment`,
 `### Closing Confidence Note`. Mandating exact headings would fight that for
 nothing, and a rigid ten-section form is what pushes it to *fill in* a section
-it has no evidence for — which is how `tiangolo` and `saadpasta` fail today.
+it has no evidence for. Phase 6 required trajectory anyway, but as a *statement*
+rather than a heading, and with saying "nothing changed" allowed.
 
 Two vocabularies were tried and abandoned. Enumerating domains failed on
 `sindresorhus`, whose answer was "developer tooling". Enumerating level labels
@@ -88,3 +113,22 @@ packaging apps in Docker images to authoring FastAPI, the model found it, and a
 language-only survey had missed it. A genuinely flat profile is harder to find
 than it sounds, and until one is found nothing tests whether the analyser
 *invents* a trajectory.
+
+Phase 6 added a partial answer anyway: `octocat` is flat, and asked for a
+trajectory it wrote "no evolution in skill or complexity", comparing
+`Hello-World` from 2011 against `boysenberry-repo-1` from 2024. Required to say
+something, it declined to invent. That is not a negative control — `octocat` is
+sparse, not merely steady — but it is evidence the requirement did not turn
+into a licence to fabricate.
+
+## Citable means owned *or pinned*
+
+`real_repos` was the person's own repository list, which quietly made
+`tiangolo`'s best-known work uncitable: every one of his six pinned
+repositories lives under `fastapi/`, not `tiangolo/`. The model named FastAPI,
+SQLModel and Typer and scored two citations. Pinned repositories are rendered
+in the evidence, so they are now included.
+
+The limit this leaves: nothing detects the model calling a pinned org
+repository *theirs* rather than one they founded or contributed to. The prompt
+asks for the distinction; no check enforces it.
