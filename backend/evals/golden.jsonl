@@ -1,0 +1,10 @@
+{"username": "Abdelmalek05", "slot": "known-well", "min_citations": 3, "note": "16 owned repos, ML/DS student at ENSIA. you can judge this one directly.", "judgement": ""}
+{"username": "Ala-Eddine-Mezdoud", "slot": "known-well", "min_citations": 2, "note": "8 owned repos, AI/ML developer, ENSIA.", "judgement": ""}
+{"username": "yassircherdouh", "slot": "known-well", "min_citations": 2, "note": "8 owned repos, AI student, ENSIA. scss -> jupyter over time.", "judgement": ""}
+{"username": "saadpasta", "slot": "working-dev", "min_citations": 3, "note": "38 owned repos, founding engineer. javascript/css/swift, not a student.", "judgement": ""}
+{"username": "amanchadha", "slot": "fork-heavy", "min_citations": 3, "note": "88 repos but 60 are forks. does it notice the ratio instead of reading forks as his work?", "judgement": ""}
+{"username": "sindresorhus", "slot": "prolific", "min_citations": 4, "note": "~1000 repos. the selection stress test: does triage pick well from a crowd?", "judgement": ""}
+{"username": "swyxio", "slot": "trajectory", "min_citations": 3, "expect_shift": true, "note": "2017-2026. netlify/svelte/javascript -> bun/claude-code/python. shift is visible in topics.", "judgement": ""}
+{"username": "karpathy", "slot": "trajectory-hard", "min_citations": 3, "expect_shift": true, "note": "15 year span. the real arc is cv -> deep learning -> llm teaching, and it lives in readmes, not topics. three stray crypto topics are a trap.", "judgement": ""}
+{"username": "tiangolo", "slot": "negative-control", "min_citations": 3, "must_not_claim_shift": true, "note": "12 years of consistent python/docker/fastapi. the correct trajectory answer is that there isn't one. every other profile tests whether it finds things; this tests whether it invents them.", "judgement": ""}
+{"username": "octocat", "slot": "sparse", "min_citations": 2, "note": "bio null, 0 pinned, 0 public events, 8 repos. does it admit thinness or pad?", "judgement": ""}
