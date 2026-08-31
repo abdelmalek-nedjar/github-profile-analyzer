@@ -16,6 +16,7 @@ import statistics
 import sys
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from app.analysis import agent, pipeline
 from app.github import client
@@ -77,13 +78,19 @@ class Group:
         return seen
 
 
-async def one_run(entry: dict, mode: str, run: int, repos: list[str]) -> Row:
+async def one_run(entry: dict, mode: str, run: int, repos: list[str],
+                  saved: Path | None = None) -> Row:
     started = time.perf_counter()
     try:
         analysis = await (agent if mode == "agent" else pipeline).analyze(entry["username"])
     except Exception as error:
         return Row(entry["username"], mode, run, checks.Result(), 0.0,
                    (time.perf_counter() - started) * 1000, f"{type(error).__name__}: {error}")
+
+    if saved:
+        (saved / f"{entry['username']}.{mode}.{run}.md").write_text(
+            analysis.markdown, encoding="utf-8"
+        )
 
     return Row(
         username=entry["username"],
@@ -103,7 +110,14 @@ async def main() -> int:
     parser.add_argument("--mode", default="pipeline", choices=["pipeline", "agent"])
     parser.add_argument("--both", action="store_true")
     parser.add_argument("--user", action="append", help="limit to these usernames")
+    # without this, working out why a check fired means paying to regenerate
+    # output you have already generated
+    parser.add_argument("--save", metavar="DIR", help="write each analysis to DIR")
     args = parser.parse_args()
+
+    saved = Path(args.save) if args.save else None
+    if saved:
+        saved.mkdir(parents=True, exist_ok=True)
 
     entries = load()
     if args.user:
@@ -125,7 +139,7 @@ async def main() -> int:
             group = Group(entry["username"], mode)
             for run in range(1, args.runs + 1):
                 print(f"  {entry['username']:22} {mode:9} run {run}/{args.runs}", flush=True)
-                group.rows.append(await one_run(entry, mode, run, repos))
+                group.rows.append(await one_run(entry, mode, run, repos, saved))
             groups.append(group)
 
     head = (f"{'profile':22} {'slot':17} {'mode':9} {'pass':>6} {'cites':>7} "

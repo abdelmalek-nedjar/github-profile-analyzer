@@ -24,12 +24,32 @@ _NOT_REPOS = {
 
 _LEVEL_WORDS = re.compile(
     r"\b(junior|mid[- ]?level|intermediate|senior|staff|principal|lead|"
-    r"entry[- ]?level|early[- ]?career|student|beginner|expert|advanced)\b",
+    r"entry[- ]?level|early[- ]?career|student|beginner|expert|advanced|"
+    r"apprentice|novice|proficient|competent|maintainer)\b",
+    re.I,
+)
+# the vocabulary above will always be incomplete -- the model invents its own
+# labels ("Apprentice/Maintainer", "Principal-Level Open Source Maintainer").
+# this catches the act of levelling regardless of what it decided to call it.
+_LEVEL_STRUCTURE = re.compile(
+    r"(level judgement|seniority|\bI (?:would )?(?:categorise|categorize|classify|"
+    r"place|rate|assess|judge)\b[^.\n]{0,80}\blevel\b|"
+    r"\blevel\b[^.\n]{0,20}:)",
+    re.I,
+)
+# refusing to level someone, with a reason, is an answer. octocat is not a
+# person, and the model saying so beats inventing a seniority for it.
+_LEVEL_DECLINED = re.compile(
+    r"\b(cannot|can't|will not|would not|do not|decline to|refrain from|"
+    r"not (?:possible|appropriate|meaningful))\b"
+    r"[^.\n]{0,70}\b(assign|assess|judge|place|rate|give)\b"
+    r"[^.\n]{0,50}\b(level|seniority|rank|rating)\b",
     re.I,
 )
 _RATIONALE_CUES = re.compile(
     r"\b(because|reasoning|evidence|supports?|suggests?|indicates?|"
-    r"change my mind|based on|demonstrat\w+|hallmark|shows?)\b",
+    r"change my mind|demonstrat\w+|hallmark|shows?|since|"
+    r"does not represent|it is not)\b",
     re.I,
 )
 _CONFIDENCE_CUES = re.compile(
@@ -43,21 +63,26 @@ _SHIFT_CLAIM = re.compile(
     re.I,
 )
 _SHIFT_DENIAL = re.compile(
-    r"\b(no (?:major |significant |real )?(?:shift|pivot|change)|"
+    r"\b(no (?:major |significant |real |meaningful )?(?:shift|pivot|change)|"
     r"has not (?:shifted|pivoted|changed)|remained consistent|consistent throughout|"
     r"little (?:change|shift)|unchanged|steady focus)\b",
     re.I,
 )
 
+# domain is checked as "did it state one", not "is it on my list". enumerating
+# domains failed on sindresorhus, whose answer was "developer tooling".
 _COVERAGE_PATTERNS = {
-    "role": r"engineer|developer|scientist|researcher|student|analyst|architect",
-    "domain": r"machine learning|data|web|backend|frontend|devops|mobile|\bml\b|\bai\b",
-    "languages": r"python|javascript|typescript|java|go|rust|swift|jupyter|ruby|php",
-    "frameworks": r"framework|librar(y|ies)|stack|tooling|dependenc\w+",
-    "projects": r"project|repositor\w+|notable|stands out|flagship",
-    "activity": r"activ(e|ity)|cadence|bursts?|dormant|recent|pushe?s?",
+    "role": r"engineer|developer|scientist|researcher|student|analyst|architect|maintainer",
+    "domain": (r"primary domain|works? (?:in|on|across)|specialis|specializ|"
+               r"focus(?:ed|es)? on|domain is|operates? (?:in|within)|"
+               r"machine learning|web|backend|frontend|devops|mobile|tooling|"
+               r"infrastructure|education|\bml\b|\bai\b"),
+    "languages": r"python|javascript|typescript|java|go|rust|swift|jupyter|ruby|php|html",
+    "frameworks": r"framework|librar(y|ies)|stack|tooling|dependenc\w+|boilerplate",
+    "projects": r"project|repositor\w+|notable|stands out|flagship|canonical",
+    "activity": r"activ(e|ity)|cadence|bursts?|dormant|recent|pushe?s?|maintenance",
     "collaboration": r"solo|alone|collaborat\w+|contribut\w+|pull request|team",
-    "trajectory": r"over time|trajector\w+|early|later|evolv\w+|progress\w*|shift\w*",
+    "trajectory": r"over time|trajector\w+|early|later|evolv\w+|progress\w*|shift\w*|decade",
 }
 _COVERAGE = {name: re.compile(p, re.I) for name, p in _COVERAGE_PATTERNS.items()}
 
@@ -70,6 +95,7 @@ class Result:
     coverage: dict[str, bool] = field(default_factory=dict)
     has_level: bool = False
     has_level_rationale: bool = False
+    declined_level: bool = False
     has_confidence_note: bool = False
     claims_shift: bool = False
     denies_shift: bool = False
@@ -116,7 +142,8 @@ def citations(markdown: str, real_repos: list[str]) -> tuple[list[str], list[str
             hallucinated.append(token)
             continue
 
-        # close but not equal: a mangled citation, not a different word
+        # close but not equal is a mangled citation; presented in a project
+        # bullet is a fabricated project. anything else is probably a library.
         near = difflib.get_close_matches(tail.lower(), lowered, n=1, cutoff=0.86)
         if near or token in presented:
             hallucinated.append(token)
@@ -136,13 +163,21 @@ def score(markdown: str, real_repos: list[str], expectations: dict) -> Result:
     result = Result()
     result.cited, result.hallucinated, result.unmatched = citations(markdown, real_repos)
 
-    result.has_level = bool(_LEVEL_WORDS.search(markdown))
-    if result.has_level:
-        # bounded on both sides: unbounded, any "because" later in the document
-        # would make every bare level claim look justified
-        at = _LEVEL_WORDS.search(markdown).start()
-        window = markdown[max(0, at - 300) : at + 700]
-        result.has_level_rationale = bool(_RATIONALE_CUES.search(window))
+    declined = _LEVEL_DECLINED.search(markdown)
+    result.declined_level = bool(declined)
+    # every occurrence, not the first: "a highly focused Student Data Scientist"
+    # opens the analysis, while the actual judgement sits under its own heading
+    # several paragraphs down with the reasoning attached to it
+    places = [m.start() for m in _LEVEL_WORDS.finditer(markdown)]
+    places += [m.start() for m in _LEVEL_STRUCTURE.finditer(markdown)]
+    if declined:
+        places.insert(0, declined.start())
+    result.has_level = bool(places)
+    # each window is bounded on both sides: unbounded, any "because" later in
+    # the document would make every bare level claim look justified
+    result.has_level_rationale = any(
+        _RATIONALE_CUES.search(markdown[max(0, at - 300) : at + 700]) for at in places
+    )
 
     result.has_confidence_note = bool(
         _CONFIDENCE_CUES.search(markdown) and _REPO_COUNT.search(markdown)
@@ -150,6 +185,9 @@ def score(markdown: str, real_repos: list[str], expectations: dict) -> Result:
     result.claims_shift = bool(_SHIFT_CLAIM.search(markdown))
     result.denies_shift = bool(_SHIFT_DENIAL.search(markdown))
     result.coverage = {name: bool(rx.search(markdown)) for name, rx in _COVERAGE.items()}
+    # saying the focus never changed is covering trajectory, not skipping it
+    if result.denies_shift:
+        result.coverage["trajectory"] = True
 
     # --- the gate ---
     if result.hallucinated:

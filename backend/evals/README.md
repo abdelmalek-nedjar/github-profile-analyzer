@@ -1,0 +1,90 @@
+# evals
+
+Structural scoring of the analysis output against a fixed set of profiles.
+
+```bash
+# freeze the golden profiles once (github calls, no model calls)
+CACHE_DIR=evals/fixtures CACHE_TTL_SECONDS=99999999 uv run python -m evals.freeze
+
+# score them (model calls, ~$0.005 per analysis)
+CACHE_DIR=evals/fixtures CACHE_TTL_SECONDS=99999999 uv run python -m evals.run
+CACHE_DIR=evals/fixtures CACHE_TTL_SECONDS=99999999 uv run python -m evals.run \
+    --both --runs 2 --save /tmp/out
+```
+
+## Fixtures are the disk cache pointed somewhere else
+
+There is no fixture machinery. `github/cache.py` already stores every raw GitHub
+payload keyed by function and arguments, so `CACHE_DIR=evals/fixtures` with a
+very long TTL *is* the fixture store. The client is untouched, and every run
+after the freeze is offline, deterministic and free of GitHub calls.
+
+`freeze.py` refuses to run into a short-lived cache, because fixtures that
+expire mid-sweep start silently hitting the network.
+
+1,923 files, 7.8 MB, committed on purpose. 1,210 of those are cached 404s
+costing no bytes — they are the whole point of `cache._MISS`. Delete them and
+every run refetches ~1,200 absent dependency files.
+
+## Every profile runs more than once
+
+Fixtures freeze GitHub. They do not freeze the model. A single run once scored
+`octocat` at 0 citations and the next at 4, on identical code. Point estimates
+here are noise; `--runs` exists so the report is a spread.
+
+## The output contract, decided
+
+PLAN.md deferred this to "after you see the first real outputs". Having read
+about sixty, the ten sections split in two.
+
+**Enforced strictly**, because trust depends on them:
+
+- **A level judgement with its reasoning attached.** Never bare. A *reasoned
+  refusal* counts — `octocat` is not a person, and the model declining to level
+  it is a better answer than a forced one.
+- **A confidence note** giving the repository count and stating that private
+  and employer repositories are invisible.
+- **Every named repository must exist.** A fabricated one is a hard fail, and
+  this is the only check that catches the model being confidently wrong rather
+  than merely thin. It has already caught one: `swyxio/developer`, described in
+  detail, does not exist.
+
+**Checked as coverage, not as headings** — role, domain, languages, frameworks,
+notable projects, activity, collaboration, trajectory.
+
+No fixed heading order is required. The model invents its own structure and the
+structure it invents is good: `### Level Judgement`, `### Assessment`,
+`### Closing Confidence Note`. Mandating exact headings would fight that for
+nothing, and a rigid ten-section form is what pushes it to *fill in* a section
+it has no evidence for — which is how `tiangolo` and `saadpasta` fail today.
+
+Two vocabularies were tried and abandoned. Enumerating domains failed on
+`sindresorhus`, whose answer was "developer tooling". Enumerating level labels
+failed on `octocat`'s "Apprentice/Maintainer". Both checks now look for the act
+— *was a domain stated*, *was a level assigned* — rather than the words.
+
+## What these checks cannot tell you
+
+Whether "advanced junior engineer" is the *right* call. That is the `judgement`
+field in `golden.jsonl`, it is filled in by hand, and it is why the golden set
+had to be people whose work you can actually assess.
+
+## The golden set
+
+| Slot | Profile | Why |
+|---|---|---|
+| known-well | `Abdelmalek05`, `Ala-Eddine-Mezdoud`, `yassircherdouh` | accuracy is judgeable |
+| working-dev | `saadpasta` | not a student |
+| fork-heavy | `amanchadha` | 88 repos, 60 of them forks |
+| prolific | `sindresorhus` | ~1000 repos: does triage pick well? |
+| trajectory | `swyxio` | web → AI, visible in topics |
+| trajectory-hard | `karpathy` | 15 years, the arc is in READMEs not metadata |
+| long-career | `tiangolo` | picked as a negative control; see below |
+| sparse | `octocat` | null bio, 0 pinned, 0 events |
+
+**The negative-control slot is empty.** `tiangolo` was chosen on the theory that
+twelve years of Python/Docker/FastAPI meant no shift. Wrong: he went from
+packaging apps in Docker images to authoring FastAPI, the model found it, and a
+language-only survey had missed it. A genuinely flat profile is harder to find
+than it sounds, and until one is found nothing tests whether the analyser
+*invents* a trajectory.

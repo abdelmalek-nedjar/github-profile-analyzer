@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import random
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -14,7 +16,13 @@ from typing import Any
 
 import litellm
 from litellm import acompletion, cost_per_token
-from litellm.exceptions import RateLimitError
+from litellm.exceptions import (
+    APIConnectionError,
+    InternalServerError,
+    RateLimitError,
+    ServiceUnavailableError,
+    Timeout,
+)
 
 from app.config import get_settings
 
@@ -23,6 +31,10 @@ log = logging.getLogger(__name__)
 litellm.suppress_debug_info = True  # it prints a support banner on every error
 # litellm logs a line per call at INFO, which would double every entry below
 logging.getLogger("LiteLLM").setLevel(logging.WARNING)
+
+# the provider is briefly unwell, not the request. a rate limit is excluded:
+# retrying an exhausted quota just burns the clock.
+_RETRYABLE = (ServiceUnavailableError, InternalServerError, APIConnectionError, Timeout)
 
 _PROVIDER_KEYS = {
     "groq": "groq_api_key",
@@ -75,6 +87,34 @@ def _api_key_for(model: str) -> str:
     return key
 
 
+async def _call_with_retries(model: str, description: str, **kwargs):
+    settings = get_settings()
+    for attempt in range(1, settings.llm_max_attempts + 1):
+        try:
+            return await acompletion(model=model, api_key=_api_key_for(model), **kwargs)
+        except RateLimitError as error:
+            raise LLMRateLimited(f"{model}: {error}") from error
+        except _RETRYABLE as error:
+            if attempt == settings.llm_max_attempts:
+                raise LLMError(
+                    f"{model}: {type(error).__name__} after "
+                    f"{settings.llm_max_attempts} attempts: {error}"
+                ) from error
+            # jittered so a batch of parallel calls does not retry in lockstep
+            delay = settings.llm_retry_base_seconds * 2 ** (attempt - 1)
+            delay *= 0.5 + random.random()
+            log.warning(
+                "%s %s: %s, retrying in %.1fs (attempt %d/%d)",
+                model, description, type(error).__name__, delay,
+                attempt, settings.llm_max_attempts,
+            )
+            await asyncio.sleep(delay)
+        except LLMError:
+            raise
+        except Exception as error:
+            raise LLMError(f"{model}: {type(error).__name__}: {error}") from error
+
+
 async def complete(
     messages: list[dict[str, Any]],
     *,
@@ -91,21 +131,14 @@ async def complete(
     # omitted entirely when unset: gemini 3 deprecates it and wants its own default
     optional = {} if temperature is None else {"temperature": temperature}
 
-    try:
-        response = await acompletion(
-            model=model,
-            api_key=_api_key_for(model),
-            messages=messages,
-            tools=tools,
-            max_tokens=max_tokens or settings.llm_max_tokens,
-            **optional,
-        )
-    except RateLimitError as error:
-        raise LLMRateLimited(f"{model}: {error}") from error
-    except LLMError:
-        raise
-    except Exception as error:
-        raise LLMError(f"{model}: {type(error).__name__}: {error}") from error
+    response = await _call_with_retries(
+        model,
+        "completion",
+        messages=messages,
+        tools=tools,
+        max_tokens=max_tokens or settings.llm_max_tokens,
+        **optional,
+    )
 
     elapsed_ms = (time.perf_counter() - started) * 1000
     choice = response.choices[0]
@@ -189,23 +222,18 @@ async def stream_complete(
     optional = {} if temperature is None else {"temperature": temperature}
     started = time.perf_counter()
 
-    try:
-        stream = await acompletion(
-            model=model,
-            api_key=_api_key_for(model),
-            messages=messages,
-            tools=tools,
-            max_tokens=max_tokens or settings.llm_max_tokens,
-            stream=True,
-            stream_options={"include_usage": True},
-            **optional,
-        )
-    except RateLimitError as error:
-        raise LLMRateLimited(f"{model}: {error}") from error
-    except LLMError:
-        raise
-    except Exception as error:
-        raise LLMError(f"{model}: {type(error).__name__}: {error}") from error
+    # only the setup call is retried: once chunks have been yielded, retrying
+    # would replay text the caller has already seen
+    stream = await _call_with_retries(
+        model,
+        "stream",
+        messages=messages,
+        tools=tools,
+        max_tokens=max_tokens or settings.llm_max_tokens,
+        stream=True,
+        stream_options={"include_usage": True},
+        **optional,
+    )
 
     text: list[str] = []
     parts: dict[int, dict[str, str]] = {}

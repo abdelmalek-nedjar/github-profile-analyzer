@@ -1,0 +1,4 @@
+# frozen github responses, committed on purpose so evals are deterministic,
+# offline and free. 7.8 MB of json across 1900 files is not a reviewable diff,
+# so keep it out of diffs and out of the language statistics.
+backend/evals/fixtures/** -diff linguist-generated=true
