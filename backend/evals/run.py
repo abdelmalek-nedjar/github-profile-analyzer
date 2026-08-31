@@ -134,7 +134,11 @@ async def main() -> int:
 
     groups: list[Group] = []
     for entry in entries:
+        # owned plus pinned: pinned repos are rendered in the evidence and
+        # often sit under an org the person founded, so they are citable.
+        # every one of tiangolo's pinned repos lives under fastapi/.
         repos = [r.full_name for r in await client.list_repos(entry["username"])]
+        repos += [p.full_name for p in await client.get_pinned_repos(entry["username"])]
         for mode in modes:
             group = Group(entry["username"], mode)
             for run in range(1, args.runs + 1):

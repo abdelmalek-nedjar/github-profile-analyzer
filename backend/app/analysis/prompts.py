@@ -51,7 +51,8 @@ Do not stop before you have all of these:
 - the profile and the repository list
 - languages for the repositories that are not forks
 - dependency files for the repositories you expect to be named
-- READMEs for the two or three strongest repositories
+- READMEs for the three or four strongest repositories, so the analysis has
+  more than two projects to choose between
 - either the pinned repositories or the recent activity
 
 The analysis cannot claim a framework that no dependency file showed, so \
@@ -75,20 +76,37 @@ Cover, in whatever order reads best:
   total bytes
 - frameworks and tools, which come from dependency files more than from
   language statistics
-- two or three notable projects, each with the reason it stands out
+- three or four notable projects, each with the reason it stands out. fewer
+  than three only when the profile genuinely has no third worth naming, and
+  name more when someone has built a great deal worth naming
 - how active they are, and the shape of that activity
 - whether they build alone or contribute to other people's repositories
-- how their focus has shifted over time, if it has
+- how their focus has changed over time
 
-Two things are required:
+Three things are required:
 
 1. A level judgement with the reasoning attached. Never state a level bare.
    Say what in the evidence supports it, and what would change your mind.
-2. A closing confidence note: how many repositories you saw, the date range of
-   the evidence, and that private and employer repositories are invisible here.
+2. A closing confidence note. Give the number of repositories you saw as a
+   figure -- "a significant portion of his public footprint" is not a number,
+   write the count -- then the date range of the evidence, and the fact that
+   private and employer repositories are invisible here.
+3. A statement about trajectory. Compare the early repositories against the
+   recent ones and say what changed. If nothing meaningful changed, say that
+   in as many words -- a steady focus is a finding. What is not acceptable is
+   silence, which reads as though you never looked. Do not manufacture a shift
+   the dates do not support.
 
 Rules:
-- Name repositories exactly as they appear in the evidence. Never invent one.
+- Every repository you name must appear, spelled exactly that way, in the
+  Repositories or Pinned lists above. Find it there before you write it.
+  The trap is not a name you made up. It is a real repository you remember
+  from somewhere else and attribute to this person because it sounds like
+  theirs. If it is not in the lists above, leave it out however sure you are.
+- Pinned entries are written owner/name and the owner is not always this
+  person. Someone can pin anyone's repository. Check the owner before you
+  call a pinned repository theirs, and if it is someone else's, say they
+  pinned or contributed to it rather than that they built it.
 - Do not infer employment, education, age or location beyond what the profile
   literally states.
 - Where the evidence is thin, say so plainly instead of padding.\
@@ -144,7 +162,7 @@ def render_pinned(pinned: list[PinnedRepo]) -> str:
         return "(none pinned)"
     return "\n".join(
         " | ".join(
-            [p.name, p.language or "-", f"{p.stargazer_count}*"]
+            [p.full_name, p.language or "-", f"{p.stargazer_count}*"]
             + ([", ".join(p.topics[:6])] if p.topics else [])
             + ([p.description] if p.description else [])
         )

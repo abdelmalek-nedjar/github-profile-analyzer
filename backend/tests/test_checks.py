@@ -57,7 +57,14 @@ def test_a_bare_mention_counts_when_the_name_is_distinctive():
 
 def test_a_short_name_is_not_matched_bare():
     # too collision-prone with ordinary prose to count without ticks
-    assert "CVision" not in checks.score("cvision is a common word", REPOS, {}).cited
+    assert "Cap" not in checks.score("we cap the pool size", ["u/Cap"], {}).cited
+
+
+def test_a_bare_mention_ignores_case():
+    # the repo is `fastapi`, the prose writes **FastAPI:** in bold rather than
+    # ticks. matching case-sensitively scored tiangolo at one citation.
+    cited = checks.score("He wrote **FastAPI:** a web framework", ["u/fastapi"], {}).cited
+    assert "fastapi" in cited
 
 
 # --- hallucination, the hard fail ----------------------------------------

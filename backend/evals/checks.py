@@ -16,6 +16,8 @@ _TICKED = re.compile(r"`([^`\n]{2,60})`")
 # the model presenting something as one of this person's projects, so a name
 # there that does not exist is a fabrication rather than a library it mentioned.
 _PROJECT_BULLET = re.compile(r"^\s*[*\-+]\s+\**`([^`\n]{2,60})`\**\s*[:—-]", re.M)
+# the same claim with bold instead of ticks: **FastAPI:** or **Typer**:
+_PROJECT_BOLD = re.compile(r"^\s*[*\-+]\s+\*\*([^*\n]{2,60}?)\s*:?\s*\*\*\s*:?", re.M)
 # things that are ticked constantly and are never repository claims
 _NOT_REPOS = {
     "package.json", "requirements.txt", "pyproject.toml", "go.mod", "cargo.toml",
@@ -34,8 +36,11 @@ _LEVEL_WORDS = re.compile(
 _LEVEL_STRUCTURE = re.compile(
     r"(level judgement|seniority|\bI (?:would )?(?:categorise|categorize|classify|"
     r"place|rate|assess|judge)\b[^.\n]{0,80}\blevel\b|"
-    r"\blevel\b[^.\n]{0,20}:)",
-    re.I,
+    r"\blevel\b[^.\n]{0,20}:|"
+    # a heading is the model levelling under its own invented label. third time
+    # the vocabulary has been extended -- headings do not carry a colon.
+    r"^#{1,6}[^\n]{0,60}\b(?:level|seniority)\b)",
+    re.I | re.M,
 )
 # refusing to level someone, with a reason, is an answer. octocat is not a
 # person, and the model saying so beats inventing a seniority for it.
@@ -55,7 +60,9 @@ _RATIONALE_CUES = re.compile(
 _CONFIDENCE_CUES = re.compile(
     r"\b(private|employer|internal|not visible|invisible|only the public)\b", re.I
 )
-_REPO_COUNT = re.compile(r"\b(\d{1,4})\s+(?:public\s+)?repositor", re.I)
+# the count is often emphasised and thousands-separated, so "**1,140** public
+# repositories" has to match as readily as "54 public repositories"
+_REPO_COUNT = re.compile(r"\b(\d[\d,]{0,6})[*_]*\s+(?:public\s+)?repositor", re.I)
 
 _SHIFT_CLAIM = re.compile(
     r"\b(shift(?:ed|ing)?|pivot(?:ed|ing)?|transition(?:ed|ing)?|moved)\b"
@@ -120,8 +127,13 @@ def citations(markdown: str, real_repos: list[str]) -> tuple[list[str], list[str
     """cited, hallucinated, unmatched."""
     names = {r.split("/")[-1] for r in real_repos}
     lowered = {n.lower(): n for n in names}
+    owners = {r.split("/")[0].lower() for r in real_repos}
 
+    # ticked only: this set decides fabrications, and a bold name that matches
+    # nothing is usually a rename, not an invention
     presented = set(_PROJECT_BULLET.findall(markdown))
+    # ticked or bold: this set only ever credits a citation
+    claimed = {t.strip("`* ") for t in _PROJECT_BOLD.findall(markdown)} | presented
     cited: set[str] = set()
     hallucinated: list[str] = []
     unmatched: list[str] = []
@@ -136,10 +148,14 @@ def citations(markdown: str, real_repos: list[str]) -> tuple[list[str], list[str
             cited.add(lowered[tail.lower()])
             continue
 
-        # a slash form is an unambiguous repository claim, so a miss is a
-        # fabrication rather than a library name
+        # owner/name under this person's own login is a repository claim, so a
+        # miss is a fabrication. a foreign scope is usually a package instead --
+        # `testing-library/jest` is npm, not a repo the model made up.
         if "/" in token:
-            hallucinated.append(token)
+            if token.split("/")[0].lower() in owners:
+                hallucinated.append(token)
+            else:
+                unmatched.append(token)
             continue
 
         # close but not equal is a mangled citation; presented in a project
@@ -150,10 +166,18 @@ def citations(markdown: str, real_repos: list[str]) -> tuple[list[str], list[str
         else:
             unmatched.append(token)
 
+    # a project bullet is a deliberate claim, so credit it whatever the
+    # emphasis and without the length guard -- `typer` is five characters
+    for token in claimed:
+        real = lowered.get(token.split("/")[-1].lower())
+        if real:
+            cited.add(real)
+
     # bare mentions count too, but only for names distinctive enough to not
-    # collide with ordinary prose
+    # collide with ordinary prose. case-insensitive: the repo is `fastapi` and
+    # the prose says FastAPI, which was scoring tiangolo at 1 citation.
     for name in names:
-        if len(name) >= 6 and re.search(rf"\b{re.escape(name)}\b", markdown):
+        if len(name) >= 6 and re.search(rf"\b{re.escape(name)}\b", markdown, re.I):
             cited.add(name)
 
     return sorted(cited), hallucinated, sorted(set(unmatched))

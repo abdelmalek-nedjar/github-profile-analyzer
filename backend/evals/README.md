@@ -44,10 +44,31 @@ about sixty, the ten sections split in two.
   it is a better answer than a forced one.
 - **A confidence note** giving the repository count and stating that private
   and employer repositories are invisible.
+- **A statement about trajectory**, added in phase 6. Saying the focus never
+  changed counts; saying nothing does not. It was optional before — the bullet
+  ended "if it has" — and it went missing on four runs across three profiles
+  while the two requirements above never went missing once.
 - **Every named repository must exist.** A fabricated one is a hard fail, and
   this is the only check that catches the model being confidently wrong rather
-  than merely thin. It has already caught one: `swyxio/developer`, described in
-  detail, does not exist.
+  than merely thin.
+
+### The `swyxio/developer` catch was our bug, not the model's
+
+Phase 5 recorded this as proof the citation check works. It half was. The check
+fired correctly; the conclusion drawn from it was wrong.
+
+`pinnedItems` returns whatever a user pinned, **including repositories they do
+not own**. The GraphQL query asked for `name`, not `nameWithOwner`, so
+`render_pinned` handed the model `developer` and `react` as bare names. It was
+reading the evidence correctly — the evidence was wrong. Two of swyxio's five
+pinned repos belong to other people, one of them a 47k-star cheatsheet.
+`PinnedRepo.full_name` now derives the owner from the url, which the model
+already had. Deriving it rather than adding `nameWithOwner` to the query is
+deliberate: the query text is part of the cache key, so changing it would stale
+all 1,923 fixtures.
+
+The lesson worth keeping is that a check firing tells you *something* is wrong,
+not *who* is wrong. Six of the ten failures phase 6 started from were ours.
 
 **Checked as coverage, not as headings** — role, domain, languages, frameworks,
 notable projects, activity, collaboration, trajectory.
@@ -88,3 +109,22 @@ packaging apps in Docker images to authoring FastAPI, the model found it, and a
 language-only survey had missed it. A genuinely flat profile is harder to find
 than it sounds, and until one is found nothing tests whether the analyser
 *invents* a trajectory.
+
+Phase 6 added a partial answer anyway: `octocat` is flat, and asked for a
+trajectory it wrote "no evolution in skill or complexity", comparing
+`Hello-World` from 2011 against `boysenberry-repo-1` from 2024. Required to say
+something, it declined to invent. That is not a negative control — `octocat` is
+sparse, not merely steady — but it is evidence the requirement did not turn
+into a licence to fabricate.
+
+## Citable means owned *or pinned*
+
+`real_repos` was the person's own repository list, which quietly made
+`tiangolo`'s best-known work uncitable: every one of his six pinned
+repositories lives under `fastapi/`, not `tiangolo/`. The model named FastAPI,
+SQLModel and Typer and scored two citations. Pinned repositories are rendered
+in the evidence, so they are now included.
+
+The limit this leaves: nothing detects the model calling a pinned org
+repository *theirs* rather than one they founded or contributed to. The prompt
+asks for the distinction; no check enforces it.
