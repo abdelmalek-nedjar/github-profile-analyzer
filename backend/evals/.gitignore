@@ -1,0 +1,4 @@
+# fixtures are committed on purpose -- see PLAN.md. this file only exists to
+# stop anything else sneaking in.
+*.pyc
+__pycache__/

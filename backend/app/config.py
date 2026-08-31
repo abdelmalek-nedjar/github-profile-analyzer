@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     # that needs it.
     llm_temperature: float | None = None
 
+    # transient 503s from gemini are common enough that one untried failure
+    # per eval sweep was landing in the scores as a real result
+    llm_max_attempts: int = 4
+    llm_retry_base_seconds: float = 2.0
+
     # --- pipeline sizing ---
     # dials for how much evidence reaches the model. groq's free tier counts
     # max_tokens against an 8000/minute budget shared by every call, so these
