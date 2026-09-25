@@ -9,6 +9,11 @@ import { UI_MESSAGE_STREAM_HEADERS } from "ai";
 
 const BACKEND = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
 
+// the backend has a public address of its own once deployed, and its per-caller
+// cap trusts a header anyone can forge. this is what keeps the two of them the
+// only pair that can talk. absent in dev, where the backend is on loopback.
+const SECRET = process.env.INTERNAL_API_KEY;
+
 export async function POST(request: Request) {
   let username: unknown;
   let mode: unknown;
@@ -34,6 +39,7 @@ export async function POST(request: Request) {
         // only tell people apart if we pass on what we were told. absent in dev,
         // where there is no proxy, and the cap is then effectively global.
         ...forwardedFor(request),
+        ...(SECRET ? { "x-internal-key": SECRET } : {}),
       },
       body: JSON.stringify({ username: username.trim() }),
     },

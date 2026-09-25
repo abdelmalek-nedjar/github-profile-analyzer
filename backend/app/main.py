@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app import ratelimit, sse
+from app import auth, ratelimit, sse
 from app.analysis import agent, pipeline
 from app.analysis.llm import LLMError, LLMRateLimited
 from app.config import get_settings
@@ -81,6 +81,9 @@ async def analyze(
     http: Request,
     mode: Literal["pipeline", "agent"] = Query("pipeline"),
 ) -> AnalyzeResponse:
+    # the secret first: a caller we do not recognise should not be able to spend
+    # somebody else's allowance just by guessing at the header
+    auth.require(http)
     ratelimit.check(http, get_settings().rate_limit_per_hour)
     try:
         result = await MODES[mode].analyze(request.username)
@@ -155,8 +158,9 @@ async def analyze_stream(
     http: Request,
     mode: Literal["pipeline", "agent"] = Query("agent"),
 ) -> StreamingResponse:
-    # before the response opens: once 200 and the headers are out there is no
-    # status code left to refuse with
+    # both before the response opens: once 200 and the headers are out there is
+    # no status code left to refuse with
+    auth.require(http)
     ratelimit.check(http, get_settings().rate_limit_per_hour)
     return StreamingResponse(
         _guarded(MODES[mode].stream(request.username)),

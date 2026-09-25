@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -133,3 +134,49 @@ def test_written_file_is_json(isolated_cache):
     cache._write("k", {"a": [1, 2]})
     text = cache._path_for("k").read_text(encoding="utf-8")
     assert json.loads(text) == {"a": [1, 2]}
+
+
+# --- surviving a filesystem it cannot write to ----------------------------
+
+
+def test_a_read_does_not_create_the_cache_directory(tmp_path, monkeypatch):
+    # mkdir used to run on every lookup. inside a container the default path is
+    # under / and the process is not root, so reads raised PermissionError.
+    absent = tmp_path / "never" / "created"
+    settings = Settings(github_token="test-token", cache_dir=absent)
+    monkeypatch.setattr(cache, "get_settings", lambda: settings)
+
+    assert cache._read("k") is cache._MISS
+    assert not absent.exists()
+
+
+async def test_an_uncreatable_directory_does_not_lose_the_answer(tmp_path, monkeypatch):
+    # cache_dir under a regular file, so mkdir fails the way an unwritable
+    # deployment path does
+    blocker = tmp_path / "a-file"
+    blocker.write_text("x", encoding="utf-8")
+    settings = Settings(github_token="test-token", cache_dir=blocker / "cache")
+    monkeypatch.setattr(cache, "get_settings", lambda: settings)
+
+    @cache.cached
+    async def fetch(path):
+        return {"path": path}
+
+    assert await fetch("/a") == {"path": "/a"}
+
+
+async def test_a_failed_write_degrades_to_no_caching(monkeypatch):
+    def full_disk(self, *args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    calls = []
+
+    @cache.cached
+    async def fetch(path):
+        calls.append(path)
+        return path
+
+    assert await fetch("/a") == "/a"
+    assert await fetch("/a") == "/a"
+    assert calls == ["/a", "/a"]  # every call is a miss, and none of them crash
