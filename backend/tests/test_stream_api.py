@@ -149,8 +149,10 @@ def test_bad_username_is_rejected_before_the_stream_opens(stream_client):
     assert not r.text.startswith("data:")
 
 
-def test_a_failure_mid_stream_becomes_an_error_part(monkeypatch):
-    # 200 and the headers are already sent, so there is no status code left to use
+def test_a_failure_mid_stream_becomes_a_failure_part(monkeypatch):
+    # 200 and the headers are already sent, so there is no status code left to
+    # use. a failure we recognise travels as data so the page can name it and
+    # keep the evidence it has already drawn.
     async def exploding(username):
         yield 'data: {"type": "start"}\n\n'
         raise UserNotFound("Not found: /users/ghost")
@@ -160,8 +162,9 @@ def test_a_failure_mid_stream_becomes_an_error_part(monkeypatch):
         r = client.post("/analyze/stream?mode=agent", json={"username": "ghost"})
     assert r.status_code == 200
     last = parts(r)[-1]
-    assert last["type"] == "error"
-    assert "ghost" in last["errorText"]
+    assert last["type"] == "data-failure"
+    assert last["data"]["kind"] == "user-not-found"
+    assert "ghost" in last["data"]["message"]
 
 
 def test_pipeline_mode_streams_too(monkeypatch):

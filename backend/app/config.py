@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     agent_max_turns: int = 8
     tool_result_max_chars: int = 6_000
 
+    # --- own endpoint ---
+    # analyses per caller per hour. guards the provider bill, not availability.
+    # 0 disables it, which is what the tests and the eval harness want.
+    rate_limit_per_hour: int = 5
+
     # --- cache ---
     cache_dir: Path = REPO_ROOT / ".cache"
     cache_ttl_seconds: int = 3600

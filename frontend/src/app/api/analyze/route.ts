@@ -28,20 +28,40 @@ export async function POST(request: Request) {
     `${BACKEND}/analyze/stream?mode=${mode === "pipeline" ? "pipeline" : "agent"}`,
     {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        // the backend's socket peer is this server, so its per-caller cap can
+        // only tell people apart if we pass on what we were told. absent in dev,
+        // where there is no proxy, and the cap is then effectively global.
+        ...forwardedFor(request),
+      },
       body: JSON.stringify({ username: username.trim() }),
     },
   );
 
   if (!upstream.ok || upstream.body === null) {
-    // pass the backend's own status and detail through rather than inventing one
-    return new Response(await upstream.text(), {
+    // the sdk surfaces a failed response's body as the error message, so unwrap
+    // fastapi's {"detail": ...} rather than showing json to a person
+    const body = await upstream.text();
+    return new Response(detailOf(body) ?? body, {
       status: upstream.ok ? 502 : upstream.status,
-      headers: {
-        "content-type": upstream.headers.get("content-type") ?? "application/json",
-      },
+      headers: { "content-type": "text/plain; charset=utf-8" },
     });
   }
 
   return new Response(upstream.body, { headers: UI_MESSAGE_STREAM_HEADERS });
+}
+
+function forwardedFor(request: Request): Record<string, string> {
+  const seen = request.headers.get("x-forwarded-for");
+  return seen ? { "x-forwarded-for": seen } : {};
+}
+
+function detailOf(body: string): string | null {
+  try {
+    const parsed = JSON.parse(body);
+    return typeof parsed?.detail === "string" ? parsed.detail : null;
+  } catch {
+    return null;
+  }
 }

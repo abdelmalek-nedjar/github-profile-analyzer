@@ -71,9 +71,18 @@ def finish(**totals: Any) -> str:
     return pack({"type": "finish", "messageMetadata": totals})
 
 
+def failure(kind: str, message: str) -> str:
+    # a failure we recognise is data, not an exception. the stream still ends
+    # cleanly, so the client keeps the evidence it already drew and can say
+    # which of these happened rather than printing one string for all of them.
+    # data-* is the sdk's own slot for app-specific parts and is not strict.
+    return pack({"type": "data-failure", "data": {"kind": kind, "message": message}})
+
+
 def error(message: str) -> str:
     # the stream has already returned 200 by the time anything can fail, so a
-    # failure has to travel as a part rather than a status code
+    # failure has to travel as a part rather than a status code. this one is for
+    # what we did not anticipate -- anything classified goes through failure().
     return pack({"type": "error", "errorText": message})
 
 
