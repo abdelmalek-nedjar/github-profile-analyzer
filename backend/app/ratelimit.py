@@ -19,13 +19,16 @@ _seen: dict[str, deque[float]] = defaultdict(deque)
 
 def caller(request: Request) -> str:
     # every browser request reaches us through the next route, so the socket
-    # address is that server and not the person. the route sets x-forwarded-for
-    # from its own view of the client. a caller who reaches this process
-    # directly can forge it -- that is why the cap is a bill guard and not a
-    # security control.
+    # address is that server and not the person.
+    #
+    # the last entry, not the first: a proxy appends what it saw, so the tail is
+    # the one value the caller could not choose. taking the head would let
+    # anyone send x-forwarded-for: whatever and collect a fresh allowance every
+    # time. someone reaching this process directly still controls the whole
+    # header, which is why the cap is a bill guard and not a security control.
     forwarded = request.headers.get("x-forwarded-for", "")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        return forwarded.split(",")[-1].strip()
     return request.client.host if request.client else "unknown"
 
 

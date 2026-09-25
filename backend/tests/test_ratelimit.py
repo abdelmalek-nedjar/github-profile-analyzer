@@ -84,6 +84,19 @@ def test_the_stream_is_refused_before_it_opens(client):
     assert not refused.text.startswith("data:")
 
 
+def test_a_forged_head_does_not_buy_a_fresh_allowance(client):
+    # a proxy appends what it saw, so the tail is the part the caller cannot
+    # choose. reading the head would make the cap one curl flag away from useless
+    for _ in range(3):
+        assert post(client, ip="10.0.0.1").status_code == 200
+    forged = client.post(
+        "/analyze/stream?mode=agent",
+        json={"username": "octocat"},
+        headers={"x-forwarded-for": "1.2.3.4, 10.0.0.1"},
+    )
+    assert forged.status_code == 429
+
+
 def test_the_socket_address_is_used_when_nothing_is_forwarded(client):
     for _ in range(3):
         assert client.post("/analyze/stream", json={"username": "octocat"}).status_code == 200
