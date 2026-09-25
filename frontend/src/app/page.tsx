@@ -18,6 +18,12 @@ type Totals = {
 // the stream finishes cleanly and the evidence already drawn stays on screen
 type Analysis = UIMessage<Totals, { failure: Failure }>;
 
+const EXAMPLES = [
+  { login: "sindresorhus", why: "~1000 repositories" },
+  { login: "karpathy", why: "a fifteen-year arc" },
+  { login: "octocat", why: "almost nothing" },
+];
+
 const transport = new DefaultChatTransport<Analysis>({
   api: "/api/analyze",
   // the backend analyses a username, it does not hold a conversation, so the
@@ -186,9 +192,46 @@ export default function Home() {
           )}
 
           {!started && !error && (
-            <p className="max-w-lg text-lg leading-relaxed text-[#5b6472]">
-              Enter a GitHub username. The read names real repositories, gives its
-              reasoning for the level it assigns, and states what it could not see.
+            <div className="max-w-lg">
+              <p className="text-lg leading-relaxed text-[#5b6472]">
+                Enter a GitHub username. The read names real repositories, gives its
+                reasoning for the level it assigns, and states what it could not see.
+              </p>
+              {/* an empty screen is an invitation, and an invitation with nothing
+                  to press is a wall. these three show the range: a thousand
+                  repositories, a fifteen-year arc, and almost nothing at all. */}
+              <p className="mt-6 font-mono text-[0.6875rem] uppercase tracking-[0.14em] text-[#8d94a0]">
+                Or start with
+              </p>
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {EXAMPLES.map((example) => (
+                  <li key={example.login}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUsername(example.login);
+                        sendMessage({ text: example.login });
+                      }}
+                      className="border border-ink/20 px-2.5 py-1.5 text-left font-mono text-xs hover:border-ink/50"
+                    >
+                      {example.login}
+                      <span className="ml-2 text-[#8d94a0]">{example.why}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* the dead beat: gathering takes ten to twenty seconds and the plate
+              carries the liveness, so this only has to say which stage it is */}
+          {busy && analysis === "" && !failure && (
+            <p className="font-mono text-sm text-[#5b6472]">
+              {status === "submitted"
+                ? "Opening the read…"
+                : evidence.length === 0
+                  ? "Reading the profile…"
+                  : "Gathering evidence…"}
             </p>
           )}
 
