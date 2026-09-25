@@ -1,12 +1,24 @@
 "use client";
 
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, getToolName, isToolUIPart } from "ai";
+import { DefaultChatTransport, getToolName, isToolUIPart, type UIMessage } from "ai";
 import { Streamdown } from "streamdown";
 import { useState } from "react";
 import { detail, label } from "./evidence";
+import { copyFor, type Failure } from "./failures";
 
-const transport = new DefaultChatTransport({
+type Totals = {
+  username?: string;
+  llm_calls?: number;
+  cost_usd?: number | null;
+  tools_called?: string[];
+};
+
+// a failure the backend recognises arrives as data rather than as an error, so
+// the stream finishes cleanly and the evidence already drawn stays on screen
+type Analysis = UIMessage<Totals, { failure: Failure }>;
+
+const transport = new DefaultChatTransport<Analysis>({
   api: "/api/analyze",
   // the backend analyses a username, it does not hold a conversation, so the
   // chat history is collapsed to the one field it wants
@@ -17,16 +29,9 @@ const transport = new DefaultChatTransport({
   },
 });
 
-type Totals = {
-  username?: string;
-  llm_calls?: number;
-  cost_usd?: number | null;
-  tools_called?: string[];
-};
-
 export default function Home() {
   const [username, setUsername] = useState("");
-  const { messages, sendMessage, status, error } = useChat({ transport });
+  const { messages, sendMessage, status, error } = useChat<Analysis>({ transport });
   const busy = status === "submitted" || status === "streaming";
 
   // the last message, not the last assistant one: on a second lookup the user
@@ -38,7 +43,8 @@ export default function Home() {
     .filter((part) => part.type === "text")
     .map((part) => part.text)
     .join("");
-  const totals = (answer?.metadata ?? {}) as Totals;
+  const totals = answer?.metadata ?? {};
+  const failure = (answer?.parts ?? []).find((part) => part.type === "data-failure");
   const started = busy || evidence.length > 0 || analysis !== "";
 
   return (
@@ -139,10 +145,44 @@ export default function Home() {
 
         {/* the paper: the judgement someone actually reads */}
         <section className="mt-8 lg:mt-0">
-          {error && (
-            <p className="border-l-2 border-[#b4552f] pl-4 font-mono text-sm">
-              {error.message}. The backend may not be running on port 8000.
-            </p>
+          {/* a failure the backend named. the plate stays beside it, so you can
+              see how far the read got before it stopped. */}
+          {failure &&
+            (() => {
+              const said = copyFor(failure.data);
+              return (
+                <div className="max-w-lg border-l-2 border-[#b4552f] pl-4">
+                  <h2 className="font-display text-xl font-medium tracking-[-0.02em]">
+                    {said.heading}
+                  </h2>
+                  <p className="mt-1.5 leading-relaxed text-[#5b6472]">{said.body}</p>
+                  <p className="mt-3 font-mono text-[0.6875rem] leading-4 text-[#8d94a0]">
+                    {said.detail}
+                  </p>
+                  {said.retry && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (totals.username) sendMessage({ text: totals.username });
+                      }}
+                      className="mt-4 border border-ink/25 px-3 py-1.5 font-mono text-xs uppercase tracking-widest"
+                    >
+                      Read again
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+
+          {/* the transport itself failed, so there is no named failure to show:
+              a non-200 from our own route, including its rate limit */}
+          {error && !failure && (
+            <div className="max-w-lg border-l-2 border-[#b4552f] pl-4">
+              <h2 className="font-display text-xl font-medium tracking-[-0.02em]">
+                The read did not start
+              </h2>
+              <p className="mt-1.5 leading-relaxed text-[#5b6472]">{error.message}</p>
+            </div>
           )}
 
           {!started && !error && (

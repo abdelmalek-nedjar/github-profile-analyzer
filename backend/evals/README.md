@@ -88,6 +88,22 @@ Two vocabularies were tried and abandoned. Enumerating domains failed on
 failed on `octocat`'s "Apprentice/Maintainer". Both checks now look for the act
 — *was a domain stated*, *was a level assigned* — rather than the words.
 
+## There is no "too sparse to analyse" refusal, on purpose
+
+PLAN.md listed one as a Phase 8 error state. It was not built, because the evals
+had already answered the question the other way.
+
+`octocat` has 8 repositories, a null bio and zero public events — the sparsest
+profile anyone is likely to enter. The right answer turned out to be the model
+saying so plainly and declining to assign a level, and `_LEVEL_DECLINED` exists
+precisely so that a reasoned refusal scores as a pass. A sparseness gate would
+replace that good answer with a wall, and it would need a threshold nobody can
+defend: 8 repositories is analysable, so what is the number that is not?
+
+The honest failure states are the ones where there is genuinely nothing to say —
+the account does not exist, GitHub will not answer, the provider is out of
+quota. Those are classified and named. Thinness is a finding, not an error.
+
 ## What these checks cannot tell you
 
 Whether "advanced junior engineer" is the *right* call. That is the `judgement`

@@ -8,11 +8,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app import sse
+from app import ratelimit, sse
 from app.analysis import agent, pipeline
 from app.analysis.llm import LLMError, LLMRateLimited
 from app.config import get_settings
@@ -78,8 +78,10 @@ async def health() -> dict[str, str]:
 @app.post("/analyze")
 async def analyze(
     request: AnalyzeRequest,
+    http: Request,
     mode: Literal["pipeline", "agent"] = Query("pipeline"),
 ) -> AnalyzeResponse:
+    ratelimit.check(http, get_settings().rate_limit_per_hour)
     try:
         result = await MODES[mode].analyze(request.username)
     except UserNotFound as error:
@@ -118,6 +120,17 @@ async def analyze(
     )
 
 
+# subclasses first: UserNotFound and RateLimited are GitHubErrors, and
+# LLMRateLimited is an LLMError, so the first match has to be the narrow one
+_KINDS: tuple[tuple[type[Exception], str], ...] = (
+    (UserNotFound, "user-not-found"),
+    (RateLimited, "github-rate-limited"),
+    (LLMRateLimited, "quota-exhausted"),
+    (GitHubError, "github-unavailable"),
+    (LLMError, "model-unavailable"),
+)
+
+
 # a stream has already sent 200 and its headers by the time anything can fail,
 # so a failure has to travel as a part rather than a status code
 async def _guarded(source):
@@ -125,8 +138,9 @@ async def _guarded(source):
         async for frame in source:
             yield frame
     except (GitHubError, LLMError) as error:
-        log.warning("stream failed: %s", error)
-        yield sse.error(str(error))
+        kind = next(name for cls, name in _KINDS if isinstance(error, cls))
+        log.warning("stream failed (%s): %s", kind, error)
+        yield sse.failure(kind, str(error))
     except Exception as error:
         log.exception("stream failed unexpectedly")
         yield sse.error(f"{type(error).__name__}: {error}")
@@ -138,8 +152,12 @@ async def _guarded(source):
 @app.post("/analyze/stream")
 async def analyze_stream(
     request: AnalyzeRequest,
+    http: Request,
     mode: Literal["pipeline", "agent"] = Query("agent"),
 ) -> StreamingResponse:
+    # before the response opens: once 200 and the headers are out there is no
+    # status code left to refuse with
+    ratelimit.check(http, get_settings().rate_limit_per_hour)
     return StreamingResponse(
         _guarded(MODES[mode].stream(request.username)),
         media_type="text/event-stream",
