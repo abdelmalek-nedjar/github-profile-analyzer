@@ -1,13 +1,29 @@
 # server-sent event framing for the analysis stream
 #
-# part names follow the vercel ai sdk's vocabulary so phase 7 can consume them.
-# the exact wire encoding for a pinned sdk version is still an open item -- this
-# is the only file that changes when it is settled.
+# the vocabulary is the vercel ai sdk's UIMessageChunk union, read from
+# ai@7.0.31. the client validates every part with z.strictObject, so one extra
+# key kills the stream with a 200 and a blank page -- anything of ours travels
+# inside messageMetadata, which is the slot the sdk reserves for it.
 
 from __future__ import annotations
 
 import json
 from typing import Any
+
+# one text block per analysis, so a constant is enough to bracket it
+TEXT_ID = "analysis"
+
+# without this the sdk will not parse the body at all
+HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "x-vercel-ai-ui-message-stream": "v1",
+    # nginx and friends will happily buffer a whole stream otherwise
+    "X-Accel-Buffering": "no",
+}
+
+# the sdk's own writer ends every stream with this
+DONE = "data: [DONE]\n\n"
 
 
 def pack(part: dict[str, Any]) -> str:
@@ -17,36 +33,54 @@ def pack(part: dict[str, Any]) -> str:
 
 
 def start(username: str, mode: str) -> str:
-    return pack({"type": "start", "username": username, "mode": mode})
+    return pack({"type": "start", "messageMetadata": {"username": username, "mode": mode}})
+
+
+def text_start(text_id: str = TEXT_ID) -> str:
+    # a text-delta whose id was never opened is discarded with a console error
+    return pack({"type": "text-start", "id": text_id})
+
+
+def text_delta(delta: str, text_id: str = TEXT_ID) -> str:
+    return pack({"type": "text-delta", "id": text_id, "delta": delta})
+
+
+def text_end(text_id: str = TEXT_ID) -> str:
+    return pack({"type": "text-end", "id": text_id})
 
 
 def tool_call(call_id: str, name: str, arguments: str) -> str:
     return pack({
-        "type": "tool-call",
+        "type": "tool-input-available",
         "toolCallId": call_id,
         "toolName": name,
-        "args": arguments,
+        "input": _decode(arguments),
     })
 
 
-def tool_result(call_id: str, name: str, result: str) -> str:
+def tool_result(call_id: str, result: str) -> str:
+    # no toolName here: the sdk pairs output to input by toolCallId
     return pack({
-        "type": "tool-result",
+        "type": "tool-output-available",
         "toolCallId": call_id,
-        "toolName": name,
-        "result": result,
+        "output": result,
     })
-
-
-def text_delta(delta: str) -> str:
-    return pack({"type": "text-delta", "delta": delta})
 
 
 def finish(**totals: Any) -> str:
-    return pack({"type": "finish", **totals})
+    return pack({"type": "finish", "messageMetadata": totals})
 
 
 def error(message: str) -> str:
     # the stream has already returned 200 by the time anything can fail, so a
     # failure has to travel as a part rather than a status code
-    return pack({"type": "error", "message": message})
+    return pack({"type": "error", "errorText": message})
+
+
+def _decode(arguments: str) -> Any:
+    # the model hands us arguments as a json string; the sdk wants the decoded
+    # value. a malformed one still has to reach the client, so fall back to it.
+    try:
+        return json.loads(arguments)
+    except (json.JSONDecodeError, TypeError):
+        return arguments

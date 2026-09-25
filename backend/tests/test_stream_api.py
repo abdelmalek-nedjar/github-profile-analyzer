@@ -68,7 +68,8 @@ def stream_client(monkeypatch):
 def parts(response):
     out = []
     for line in response.text.splitlines():
-        if line.startswith("data: "):
+        # [DONE] is the sdk's sentinel, not a part, and is not json
+        if line.startswith("data: ") and line != "data: [DONE]":
             out.append(json.loads(line[6:]))
     return out
 
@@ -91,8 +92,17 @@ def test_parts_arrive_in_the_order_the_plan_requires(stream_client):
     kinds = [p["type"] for p in parts(r)]
     assert kinds[0] == "start"
     assert kinds[-1] == "finish"
-    assert kinds.index("tool-call") < kinds.index("tool-result")
-    assert kinds.index("tool-result") < kinds.index("text-delta")
+    assert kinds.index("tool-input-available") < kinds.index("tool-output-available")
+    assert kinds.index("tool-output-available") < kinds.index("text-start")
+    # the sdk discards a delta whose id was never opened
+    assert kinds.index("text-start") < kinds.index("text-delta")
+    assert kinds.index("text-delta") < kinds.index("text-end")
+
+
+def test_the_stream_ends_with_the_sdk_sentinel(stream_client):
+    r = stream_client.post("/analyze/stream?mode=agent", json={"username": "octocat"})
+    lines = [line for line in r.text.splitlines() if line.startswith("data: ")]
+    assert lines[-1] == "data: [DONE]"
 
 
 def test_gathering_turns_emit_no_text_delta(stream_client):
@@ -106,23 +116,26 @@ def test_gathering_turns_emit_no_text_delta(stream_client):
 def test_tool_call_and_result_share_an_id(stream_client):
     found = parts(stream_client.post("/analyze/stream?mode=agent",
                                      json={"username": "octocat"}))
-    call_part = next(p for p in found if p["type"] == "tool-call")
-    result_part = next(p for p in found if p["type"] == "tool-result")
+    call_part = next(p for p in found if p["type"] == "tool-input-available")
+    result_part = next(p for p in found if p["type"] == "tool-output-available")
     assert call_part["toolCallId"] == result_part["toolCallId"] == "c1"
     assert call_part["toolName"] == "list_repos"
+    # the output part carries no name, so the id is the only pairing there is
+    assert "toolName" not in result_part
 
 
 def test_finish_carries_the_totals(stream_client):
     finish = parts(stream_client.post("/analyze/stream?mode=agent",
                                       json={"username": "octocat"}))[-1]
-    assert finish["llm_calls"] == 3          # two gathering turns plus synthesis
-    assert finish["prompt_tokens"] == 700    # 100 + 100 + 500
-    assert finish["tools_called"] == ["list_repos"]
+    totals = finish["messageMetadata"]
+    assert totals["llm_calls"] == 3          # two gathering turns plus synthesis
+    assert totals["prompt_tokens"] == 700    # 100 + 100 + 500
+    assert totals["tools_called"] == ["list_repos"]
 
 
 def test_mode_defaults_to_agent(stream_client):
     found = parts(stream_client.post("/analyze/stream", json={"username": "octocat"}))
-    assert found[0]["mode"] == "agent"
+    assert found[0]["messageMetadata"]["mode"] == "agent"
 
 
 def test_unknown_mode_is_rejected(stream_client):
@@ -148,7 +161,7 @@ def test_a_failure_mid_stream_becomes_an_error_part(monkeypatch):
     assert r.status_code == 200
     last = parts(r)[-1]
     assert last["type"] == "error"
-    assert "ghost" in last["message"]
+    assert "ghost" in last["errorText"]
 
 
 def test_pipeline_mode_streams_too(monkeypatch):

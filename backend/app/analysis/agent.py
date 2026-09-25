@@ -195,15 +195,17 @@ async def stream(username: str) -> AsyncIterator[str]:
         for call, result in zip(completion.tool_calls, results, strict=True):
             steps.append(Step(turn, call.name, call.arguments, result))
             messages.append(_tool_message(call, result))
-            yield sse.tool_result(call.id, call.name, result)
+            yield sse.tool_result(call.id, result)
     else:
         log.warning("agent hit the %d turn cap for %s", settings.agent_max_turns, username)
 
+    yield sse.text_start()
     async for event in stream_analysis(username, render_evidence(steps, closing_note)):
         if isinstance(event, Finished):
             completions.append(event.completion)
         else:
             yield sse.text_delta(event.text)
+    yield sse.text_end()
 
     yield sse.finish(
         llm_calls=len(completions),

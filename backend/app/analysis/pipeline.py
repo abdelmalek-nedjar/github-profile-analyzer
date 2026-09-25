@@ -171,7 +171,7 @@ async def stream(username: str) -> AsyncIterator[str]:
     yield sse.tool_call("fixed-fetch", "fetch_profile_and_repos", f'{{"username": "{username}"}}')
     profile, repos, pinned, events = await _fetch_fixed(username)
     yield sse.tool_result(
-        "fixed-fetch", "fetch_profile_and_repos",
+        "fixed-fetch",
         f"{len(repos)} repos, {len(pinned)} pinned, {len(events)} events",
     )
 
@@ -180,17 +180,19 @@ async def stream(username: str) -> AsyncIterator[str]:
     yield sse.tool_call("selection", "select_repos", json.dumps({"reason": reason}))
 
     languages, dependencies, readmes = await _deep_fetch(repos, selected)
-    yield sse.tool_result("selection", "select_repos", json.dumps(selected))
+    yield sse.tool_result("selection", json.dumps(selected))
 
     evidence = prompts.synthesis_user_prompt(
         profile, repos, pinned, events, languages, dependencies, readmes,
         get_settings().repo_render_limit,
     )
+    yield sse.text_start()
     async for event in stream_analysis(username, evidence):
         if isinstance(event, Finished):
             completions.append(event.completion)
         else:
             yield sse.text_delta(event.text)
+    yield sse.text_end()
 
     yield sse.finish(
         llm_calls=len(completions),

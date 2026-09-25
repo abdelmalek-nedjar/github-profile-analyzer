@@ -130,6 +130,9 @@ async def _guarded(source):
     except Exception as error:
         log.exception("stream failed unexpectedly")
         yield sse.error(f"{type(error).__name__}: {error}")
+    finally:
+        # here rather than in the modes, so it lands once on every path
+        yield sse.DONE
 
 
 @app.post("/analyze/stream")
@@ -140,10 +143,5 @@ async def analyze_stream(
     return StreamingResponse(
         _guarded(MODES[mode].stream(request.username)),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            # nginx and friends will happily buffer a whole stream otherwise
-            "X-Accel-Buffering": "no",
-        },
+        headers=sse.HEADERS,
     )
