@@ -1,0 +1,128 @@
+@import "tailwindcss";
+/* so tailwind sees the utility classes streamdown emits */
+@source "../../node_modules/streamdown/dist/*.js";
+
+/* two surfaces, because the page holds two different kinds of thing: the
+   machine's gathering (plate) and the judgement a person reads (paper) */
+:root {
+  --plate: #10243b;
+  --plate-line: #2e4a6b;
+  --plate-ink: #cfe0f2;
+  --paper: #fbfaf7;
+  --ink: #141a22;
+  --cite: #1f6feb;
+
+  /* streamdown is built on shadcn tokens and renders unstyled without them */
+  --background: var(--paper);
+  --foreground: var(--ink);
+  --card: var(--paper);
+  --card-foreground: var(--ink);
+  --muted: #efece5;
+  --muted-foreground: #5b6472;
+  --border: #ddd8cd;
+  --input: #ddd8cd;
+  --primary: var(--ink);
+  --primary-foreground: var(--paper);
+  --radius: 0.125rem;
+}
+
+@theme inline {
+  --color-plate: var(--plate);
+  --color-plate-line: var(--plate-line);
+  --color-plate-ink: var(--plate-ink);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-cite: var(--cite);
+  --font-display: var(--font-space-grotesk);
+  --font-body: var(--font-source-serif);
+  --font-mono: var(--font-jetbrains-mono);
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body), Georgia, serif;
+}
+
+:focus-visible {
+  outline: 2px solid var(--cite);
+  outline-offset: 2px;
+}
+
+/* the reading column. element selectors inside one scope, so nothing here can
+   collide with the utility classes used everywhere else. */
+.reading {
+  font-size: 1.0625rem;
+  line-height: 1.7;
+}
+.reading > * + * {
+  margin-top: 1rem;
+}
+.reading h1,
+.reading h2,
+.reading h3,
+.reading h4 {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  margin-top: 2.25rem;
+}
+.reading h1 { font-size: 1.5rem; }
+.reading h2 { font-size: 1.3125rem; }
+.reading h3,
+.reading h4 { font-size: 1.0625rem; }
+/* a heading earns a rule because the analysis has real sections */
+.reading h2,
+.reading h3 {
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+}
+.reading strong {
+  font-weight: 600;
+}
+.reading ul,
+.reading ol {
+  padding-left: 1.125rem;
+}
+.reading ul { list-style: disc; }
+.reading ol { list-style: decimal; }
+.reading li + li { margin-top: 0.375rem; }
+/* repo names are the load-bearing claims, so they get the one accent */
+.reading code {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 0.8125em;
+  color: var(--cite);
+  background: #eef3fb;
+  padding: 0.1em 0.3em;
+}
+.reading a {
+  color: var(--cite);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.reading table {
+  width: 100%;
+  font-size: 0.9375rem;
+  border-collapse: collapse;
+}
+.reading th,
+.reading td {
+  border: 1px solid var(--border);
+  padding: 0.375rem 0.5rem;
+  text-align: left;
+}
+
+/* each evidence line strikes in as its tool resolves, so the stagger comes
+   from when things actually arrive rather than from an index */
+@keyframes strike {
+  from { opacity: 0; transform: translateX(-0.375rem); }
+  to { opacity: 1; transform: none; }
+}
+.strike {
+  animation: strike 180ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .strike { animation: none; }
+}
