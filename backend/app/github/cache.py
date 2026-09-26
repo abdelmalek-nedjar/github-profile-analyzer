@@ -11,12 +11,15 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 from app.config import get_settings
+
+log = logging.getLogger(__name__)
 
 # tells "no cache entry" apart from "a cached none". a 404 is a real answer for
 # dependency files and readmes, so none has to be storable.
@@ -33,9 +36,11 @@ def _key(name: str, args: tuple, kwargs: dict) -> str:
 
 
 def _path_for(key: str) -> Path:
-    cache_dir = get_settings().cache_dir
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / f"{key}.json"
+    # deliberately no mkdir: a read does not need the directory to exist, and
+    # creating it here ran on every lookup. in a container cache_dir defaults to
+    # a path under / that a non-root user cannot create, so this turned the
+    # first github call of every analysis into a PermissionError.
+    return get_settings().cache_dir / f"{key}.json"
 
 
 def _read(key: str) -> Any:
@@ -51,7 +56,17 @@ def _read(key: str) -> Any:
 
 
 def _write(key: str, value: Any) -> None:
-    _path_for(key).write_text(json.dumps(value), encoding="utf-8")
+    # the cache is an optimisation, so failing to store must not lose the answer
+    # we already paid for. a read-only or full filesystem is an ordinary
+    # deployment condition, not a reason to fail the request.
+    path = _path_for(key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
+    except OSError as error:
+        # noisy on purpose: if this fires every call, every analysis is
+        # refetching github and the deployment is misconfigured
+        log.warning("cache write failed for %s: %s", path, error)
 
 
 def cached(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:

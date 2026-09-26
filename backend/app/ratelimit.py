@@ -14,21 +14,29 @@ from fastapi import HTTPException, Request
 
 WINDOW_SECONDS = 3600
 
+# our own route sends this, one address and nothing else
+CLIENT_HEADER = "x-client-ip"
+
 _seen: dict[str, deque[float]] = defaultdict(deque)
 
 
 def caller(request: Request) -> str:
-    # every browser request reaches us through the next route, so the socket
-    # address is that server and not the person.
+    # x-forwarded-for cannot answer this question, which is why we do not read
+    # it. deployed there are two proxies: vercel puts the browser's address in
+    # the header, then render's proxy appends the address it saw -- vercel's. no
+    # position in that list means "the visitor", and the tail is the same string
+    # for everyone on earth, so a per-caller cap quietly becomes a global one.
     #
-    # the last entry, not the first: a proxy appends what it saw, so the tail is
-    # the one value the caller could not choose. taking the head would let
-    # anyone send x-forwarded-for: whatever and collect a fresh allowance every
-    # time. someone reaching this process directly still controls the whole
-    # header, which is why the cap is a bill guard and not a security control.
-    forwarded = request.headers.get("x-forwarded-for", "")
+    # trusting a header is sound here only because auth.require has already run:
+    # whatever set this held the shared secret. that ordering is the whole
+    # argument, and it is why the check sits before the cap in main.py.
+    forwarded = request.headers.get(CLIENT_HEADER, "").strip()
     if forwarded:
-        return forwarded.split(",")[-1].strip()
+        return forwarded
+
+    # nobody told us who is calling, so fall back to the socket peer. in local
+    # development that is the browser and the cap works per machine; reached
+    # directly it is whoever connected.
     return request.client.host if request.client else "unknown"
 
 

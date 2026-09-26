@@ -69,6 +69,10 @@ class Settings(BaseSettings):
     # 0 disables it, which is what the tests and the eval harness want.
     rate_limit_per_hour: int = 5
 
+    # shared with the next route so only our own frontend can reach the
+    # analysis endpoints. unset means open, which is local dev and the tests.
+    internal_api_key: str | None = None
+
     # --- cache ---
     cache_dir: Path = REPO_ROOT / ".cache"
     cache_ttl_seconds: int = 3600

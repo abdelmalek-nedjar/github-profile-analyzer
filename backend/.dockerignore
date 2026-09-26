@@ -1,0 +1,17 @@
+# the image needs app/, pyproject.toml and uv.lock. everything else here is
+# development, and the fixtures alone are 13 MB of frozen github payloads.
+
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+evals/
+tests/
+scripts/
+.cache/
+
+Dockerfile
+.dockerignore
