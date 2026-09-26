@@ -24,7 +24,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Read someone's public work",
+  title: "RepoLens — Read someone's public work",
   description:
     "Turn a GitHub username into a reasoned read of the person, from public evidence only.",
 };

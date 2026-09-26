@@ -56,7 +56,12 @@ export default function Home() {
   return (
     <div className="min-h-screen pb-20">
       <header className="mx-auto max-w-6xl px-6 pt-10 sm:pt-16">
+        {/* the name sits in the eyebrow rather than above the headline: the
+            thesis is the largest thing on the page, and a wordmark competing
+            with it would say the product matters more than the claim */}
         <p className="font-mono text-[0.6875rem] uppercase tracking-[0.14em] text-[#5b6472]">
+          <span className="text-ink">RepoLens</span>
+          <span aria-hidden="true"> &middot; </span>
           Public evidence only
         </p>
         <div className="mt-3 flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">

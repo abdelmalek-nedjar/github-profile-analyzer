@@ -1,4 +1,4 @@
-# GitHub Profile Analyzer
+# RepoLens
 
 Enter a GitHub username, get a streamed AI analysis of the person behind the
 account -- role, skills, level (with its reasoning), notable projects and

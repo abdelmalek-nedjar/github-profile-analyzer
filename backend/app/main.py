@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await client.aclose()
 
 
-app = FastAPI(title="GitHub Profile Analyzer", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="RepoLens", version="1.0.0", lifespan=lifespan)
 
 # modules rather than functions, so the lookup happens per request. both
 # expose analyze() returning markdown plus the same token and cost totals;
