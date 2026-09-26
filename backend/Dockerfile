@@ -45,7 +45,10 @@ ENV CACHE_DIR=/tmp/cache
 USER analyzer
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+# start-period is 60s because importing litellm takes about half a minute on
+# this machine and the free tiers are slower. anything tighter and the platform
+# decides a container that is merely still booting is a container that is dead.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=60s --retries=3 \
     CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8000') + '/health')"
 
 # exec form and python -m app rather than a uvicorn command line: $PORT is read
