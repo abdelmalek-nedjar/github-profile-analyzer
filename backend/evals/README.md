@@ -9,7 +9,7 @@ CACHE_DIR=evals/fixtures CACHE_TTL_SECONDS=99999999 uv run python -m evals.freez
 # score them (model calls, ~$0.005 per analysis)
 CACHE_DIR=evals/fixtures CACHE_TTL_SECONDS=99999999 uv run python -m evals.run
 CACHE_DIR=evals/fixtures CACHE_TTL_SECONDS=99999999 uv run python -m evals.run \
-    --both --runs 2 --save /tmp/out
+    --both --runs 2 --save judge
 ```
 
 ## Fixtures are the disk cache pointed somewhere else
@@ -109,6 +109,14 @@ quota. Those are classified and named. Thinness is a finding, not an error.
 Whether "advanced junior engineer" is the *right* call. That is the `judgement`
 field in `golden.jsonl`, it is filled in by hand, and it is why the golden set
 had to be people whose work you can actually assess.
+
+All ten are now filled. The three `known-well` entries were settled with two
+runs in *each* mode rather than one, because a single run is noise -- the same
+profile came back "Strong Mid-Level Engineer" once and "Advanced Junior" the
+next. Across four runs each, all three hold a single band, and the ordering
+between `Ala-Eddine-Mezdoud` and `yassircherdouh` reproduces every time. What
+four runs establish is *reproducibility*. Whether the band matches the person
+is still a human call, and each judgement says which half is which.
 
 ## The golden set
 

@@ -12,6 +12,10 @@ __pycache__/
 # Local caches (evals/fixtures/ is committed on purpose)
 .cache/
 
+# Saved eval output. `--save judge` is the convention, so the sweeps land in
+# one place -- they are regenerable, and fixtures/ is what earns a commit.
+backend/judge/
+
 # Node / Next.js
 node_modules/
 .next/
