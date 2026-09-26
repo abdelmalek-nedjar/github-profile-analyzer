@@ -4,6 +4,7 @@ import pytest
 
 from app.analysis import agent
 from app.analysis.llm import Completion, ToolCall
+from app.github.client import UserNotFound
 
 
 def completion(text="", tool_calls=(), prompt_tokens=100, completion_tokens=20, cost=0.001):
@@ -38,6 +39,16 @@ def scripted(monkeypatch):
         return remaining
 
     return script
+
+
+@pytest.fixture(autouse=True)
+def user_exists(monkeypatch):
+    # the loop checks the account is real before its first model call, so every
+    # other test here needs that check to pass without touching github
+    async def found(username):
+        return object()
+
+    monkeypatch.setattr(agent.client, "get_user_profile", found)
 
 
 @pytest.fixture(autouse=True)
@@ -171,3 +182,24 @@ def _async(value):
         return value
 
     return coro()
+
+
+async def test_a_missing_user_fails_before_any_model_call(monkeypatch):
+    # tools.execute never raises, so without the check up front a typo comes back
+    # as a tool result and the model spends three more calls writing about nobody
+    async def missing(username):
+        raise UserNotFound("Not found: /users/ghost")
+
+    monkeypatch.setattr(agent.client, "get_user_profile", missing)
+
+    asked = []
+
+    async def counting_complete(messages, **kwargs):
+        asked.append(messages)
+        return completion(text="should never be reached")
+
+    monkeypatch.setattr(agent, "complete", counting_complete)
+
+    with pytest.raises(UserNotFound):
+        await agent.analyze("ghost")
+    assert asked == []

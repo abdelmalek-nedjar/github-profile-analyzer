@@ -58,6 +58,10 @@ def stream_client(monkeypatch):
     async def fake_execute(name, arguments):
         return '[{"name": "repo"}]'
 
+    async def found(username):
+        return object()
+
+    monkeypatch.setattr(agent.client, "get_user_profile", found)
     monkeypatch.setattr(agent, "stream_complete", fake_stream_complete)
     monkeypatch.setattr("app.analysis.synthesis.stream_complete", fake_synthesis)
     monkeypatch.setattr(agent.tools, "execute", fake_execute)
@@ -175,3 +179,19 @@ def test_pipeline_mode_streams_too(monkeypatch):
     with TestClient(app) as client:
         r = client.post("/analyze/stream?mode=pipeline", json={"username": "octocat"})
     assert r.status_code == 200
+
+
+def test_a_missing_user_in_agent_mode_is_a_named_failure(stream_client, monkeypatch):
+    # this used to be the known gap: agent mode swallowed the 404 and wrote
+    # about somebody who does not exist, for three more model calls
+    async def missing(username):
+        raise UserNotFound("Not found: /users/ghost")
+
+    monkeypatch.setattr(agent.client, "get_user_profile", missing)
+    response = stream_client.post("/analyze/stream?mode=agent", json={"username": "ghost"})
+
+    sent = parts(response)
+    assert sent[0]["type"] == "start"  # the message opened, so the part has a home
+    assert sent[-1]["type"] == "data-failure"
+    assert sent[-1]["data"]["kind"] == "user-not-found"
+    assert not any(part["type"] == "text-delta" for part in sent)

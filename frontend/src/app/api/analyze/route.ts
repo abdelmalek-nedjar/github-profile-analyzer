@@ -14,6 +14,11 @@ const BACKEND = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
 // only pair that can talk. absent in dev, where the backend is on loopback.
 const SECRET = process.env.INTERNAL_API_KEY;
 
+// a gathering run is eight model calls and thirty to sixty seconds, which is far
+// past the default a serverless platform gives a function. the platform reads
+// this out of the build output; locally it means nothing.
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
   let username: unknown;
   let mode: unknown;
@@ -36,9 +41,8 @@ export async function POST(request: Request) {
       headers: {
         "content-type": "application/json",
         // the backend's socket peer is this server, so its per-caller cap can
-        // only tell people apart if we pass on what we were told. absent in dev,
-        // where there is no proxy, and the cap is then effectively global.
-        ...forwardedFor(request),
+        // only tell people apart if we pass on what we were told
+        ...clientIp(request),
         ...(SECRET ? { "x-internal-key": SECRET } : {}),
       },
       body: JSON.stringify({ username: username.trim() }),
@@ -58,9 +62,16 @@ export async function POST(request: Request) {
   return new Response(upstream.body, { headers: UI_MESSAGE_STREAM_HEADERS });
 }
 
-function forwardedFor(request: Request): Record<string, string> {
-  const seen = request.headers.get("x-forwarded-for");
-  return seen ? { "x-forwarded-for": seen } : {};
+// one address under a name of our own, rather than passing the list along.
+// another proxy sits between us and the backend and appends its own hop, so by
+// the time x-forwarded-for arrives there, no position in it is the visitor.
+// leftmost here because this is the list our own platform built, and the entry
+// it put first is the browser.
+function clientIp(request: Request): Record<string, string> {
+  const seen =
+    request.headers.get("x-forwarded-for") ?? request.headers.get("x-real-ip") ?? "";
+  const client = seen.split(",")[0].trim();
+  return client ? { "x-client-ip": client } : {};
 }
 
 function detailOf(body: string): string | null {

@@ -30,7 +30,7 @@ def post(client, ip="10.0.0.1"):
     return client.post(
         "/analyze/stream?mode=agent",
         json={"username": "octocat"},
-        headers={"x-forwarded-for": ip},
+        headers={"x-client-ip": ip},
     )
 
 
@@ -84,15 +84,16 @@ def test_the_stream_is_refused_before_it_opens(client):
     assert not refused.text.startswith("data:")
 
 
-def test_a_forged_head_does_not_buy_a_fresh_allowance(client):
-    # a proxy appends what it saw, so the tail is the part the caller cannot
-    # choose. reading the head would make the cap one curl flag away from useless
+def test_x_forwarded_for_is_ignored(client):
+    # deployed there are two proxies, so no position in that list is the
+    # visitor. the cap reads a single-value header of our own instead, and
+    # sending the old one must not buy a fresh allowance.
     for _ in range(3):
         assert post(client, ip="10.0.0.1").status_code == 200
     forged = client.post(
         "/analyze/stream?mode=agent",
         json={"username": "octocat"},
-        headers={"x-forwarded-for": "1.2.3.4, 10.0.0.1"},
+        headers={"x-client-ip": "10.0.0.1", "x-forwarded-for": "1.2.3.4"},
     )
     assert forged.status_code == 429
 
