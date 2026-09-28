@@ -101,6 +101,41 @@ def _capped(model: str, max_tokens: int) -> int:
     return min(max_tokens, ceiling) if ceiling else max_tokens
 
 
+# said in the prompt rather than only logged: the model is about to be asked to
+# judge coverage, and evidence that stops mid-sentence would otherwise read as
+# all there was
+_CUT = "\n\n[evidence truncated to fit this model's budget]"
+# below this there is not enough left to analyse, and a stub answer from a
+# fallback is worse than the failure message the caller would have shown
+_FLOOR = 4_000
+
+
+def _fit(messages: list[dict[str, Any]], model: str) -> list[dict[str, Any]]:
+    # a fallback on another provider will not always take what the primary was
+    # sent. only the longest message is cut -- the rest are the system contract
+    # and the tool-call bookkeeping, and shortening those changes the shape of
+    # the conversation rather than the amount of evidence in it.
+    cap = get_settings().llm_prompt_caps.get(model)
+    if not cap:
+        return messages
+
+    sizes = [len(str(message.get("content") or "")) for message in messages]
+    if sum(sizes) <= cap:
+        return messages
+
+    at = sizes.index(max(sizes))
+    room = cap - (sum(sizes) - sizes[at]) - len(_CUT)
+    if room < _FLOOR:
+        log.warning("%s: prompt cap leaves %d chars for evidence, sending as is",
+                    model, room)
+        return messages
+
+    log.info("evidence cut from %d to %d chars for %s", sizes[at], room, model)
+    trimmed = list(messages)
+    trimmed[at] = {**trimmed[at], "content": str(trimmed[at]["content"])[:room] + _CUT}
+    return trimmed
+
+
 async def _call_with_retries(model: str, description: str, **kwargs):
     settings = get_settings()
     for attempt in range(1, settings.llm_max_attempts + 1):
@@ -142,7 +177,10 @@ async def _call_with_chain(model: str, description: str, *, max_tokens: int, **k
     for position, candidate in enumerate(chain, start=1):
         try:
             response = await _call_with_retries(
-                candidate, description, max_tokens=_capped(candidate, max_tokens), **kwargs
+                candidate,
+                description,
+                max_tokens=_capped(candidate, max_tokens),
+                **{**kwargs, "messages": _fit(kwargs["messages"], candidate)},
             )
             if position > 1:
                 log.info("%s answered after %d model(s) failed", candidate, position - 1)
@@ -369,7 +407,11 @@ async def stream_complete(
         sent = False
         try:
             async for event in _stream_once(
-                candidate, messages, tools, _capped(candidate, budget), temperature
+                candidate,
+                _fit(messages, candidate),
+                tools,
+                _capped(candidate, budget),
+                temperature,
             ):
                 sent = True
                 yield event

@@ -56,18 +56,33 @@ class Settings(BaseSettings):
     # tried in order once the primary has used up its attempts. same-provider
     # hops first: "high demand" is reported per model, so another gemini is the
     # cheapest thing that actually fixes the 503 this was built for.
+    #
+    # the last entry is deliberately not gemini. "reported per model" is true;
+    # *caused* per model is not, and the three hops above share one free-tier
+    # pool, so a capacity event took all of them together in production. groq is
+    # the only other key we hold, and it is reachable only with the evidence cut
+    # to fit -- see llm_prompt_caps.
     llm_fallbacks: list[str] = [
         "gemini/gemini-3.5-flash",
         "gemini/gemini-3.7-flash",
         "gemini/gemini-3.8-flash",
+        "groq/openai/gpt-oss-120b",
     ]
 
-    # ceilings for a fallback that cannot take the committed sizing. groq is
-    # deliberately absent from the chain above rather than capped into it: its
-    # free tier is 8,000 tokens a minute counting max_tokens as reserved, and
-    # synthesis sends ~9,500 prompt tokens, so it would 429 before any ceiling
-    # applied. add it here and to llm_fallbacks only alongside smaller evidence.
+    # output ceilings for a fallback that cannot take the committed sizing
     llm_token_caps: dict[str, int] = {"groq/openai/gpt-oss-120b": 1_500}
+
+    # prompt ceilings, in characters, for the same models. groq's free tier is
+    # 8,000 tokens a minute and counts max_tokens as reserved, while synthesis
+    # sends ~9,500 prompt tokens -- so it used to 429 before any output ceiling
+    # applied, which is why it sat out of the chain. 20,000 characters is roughly
+    # 5,000 tokens, leaving the 1,500 above well inside the minute's budget.
+    #
+    # characters, not tokens, because the cut happens before a tokeniser is
+    # loaded and because being approximate here is cheap: the cost of guessing
+    # low is a shorter analysis from a model that only runs when the primary
+    # provider is down.
+    llm_prompt_caps: dict[str, int] = {"groq/openai/gpt-oss-120b": 20_000}
 
     # --- pipeline sizing ---
     # dials for how much evidence reaches the model. groq's free tier counts
@@ -83,6 +98,14 @@ class Settings(BaseSettings):
     # really cost controls rather than safety rails
     agent_max_turns: int = 8
     tool_result_max_chars: int = 6_000
+
+    # wall clock, unlike the turn cap. a slow github makes eight turns take far
+    # longer than eight fast ones, and the platform's deadline does not grow to
+    # match -- so a slow read used to spend its whole budget gathering and get
+    # cut off before synthesis wrote a token, which reaches the browser as a
+    # blank page rather than as any failure we could name. checked between
+    # turns, so it stops the next turn rather than interrupting one.
+    agent_gather_budget_seconds: float = 90.0
 
     # --- own endpoint ---
     # analyses per caller per hour. guards the provider bill, not availability.

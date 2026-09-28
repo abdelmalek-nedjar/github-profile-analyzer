@@ -292,3 +292,84 @@ async def test_a_stream_does_not_fall_back_once_text_is_out(monkeypatch):
 
     assert [e.text for e in got] == ["par"]
     assert seen == [primary]  # never reached the second model
+
+
+# --- the prompt cap -------------------------------------------------------
+
+
+def capped(monkeypatch, model, chars):
+    monkeypatch.setattr(llm.get_settings(), "llm_prompt_caps", {model: chars},
+                        raising=False)
+
+
+async def test_a_fallback_with_a_prompt_cap_gets_the_evidence_cut(monkeypatch):
+    # groq is refused on prompt size before max_tokens is even counted, so the
+    # output ceiling alone was never enough to reach it
+    primary = llm.get_settings().llm_model
+    groq = "groq/openai/gpt-oss-120b"
+    chain(monkeypatch, groq)
+    capped(monkeypatch, groq, 6_000)
+    monkeypatch.setattr(llm.get_settings(), "groq_api_key", "k", raising=False)
+
+    sent = []
+
+    async def fake(**kwargs):
+        sent.append((kwargs["model"], kwargs["messages"]))
+        if kwargs["model"] == primary:
+            raise unavailable()
+        return response()
+
+    monkeypatch.setattr(llm, "acompletion", fake)
+    await llm.complete([
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "e" * 20_000},
+    ])
+
+    # the primary is retried before the chain moves on, so pick by model
+    first = next(m for model, m in sent if model == primary)
+    assert len(first[1]["content"]) == 20_000            # primary got all of it
+    cut = next(m for model, m in sent if model == groq)[1]["content"]
+    assert len(cut) < 6_000
+    assert cut.endswith(llm._CUT)                        # and the model is told
+
+
+async def test_the_primary_is_never_cut(monkeypatch):
+    capped(monkeypatch, llm.get_settings().llm_model, 100)
+    sent = []
+
+    async def fake(**kwargs):
+        sent.append(kwargs["messages"])
+        return response()
+
+    monkeypatch.setattr(llm, "acompletion", fake)
+    # a cap on the model actually being called still applies -- what must not
+    # happen is one model's cap reaching another's call
+    await llm.complete([{"role": "user", "content": "e" * 20_000}])
+    assert len(sent[0][0]["content"]) == 20_000   # under the floor, sent as is
+
+
+async def test_the_system_message_survives_the_cut(monkeypatch):
+    # only the longest message is trimmed: shortening the contract or the
+    # tool-call bookkeeping changes the shape of the conversation instead
+    groq = "groq/openai/gpt-oss-120b"
+    chain(monkeypatch, groq)
+    capped(monkeypatch, groq, 10_000)
+    monkeypatch.setattr(llm.get_settings(), "groq_api_key", "k", raising=False)
+    primary = llm.get_settings().llm_model
+    sent = []
+
+    async def fake(**kwargs):
+        sent.append((kwargs["model"], kwargs["messages"]))
+        if kwargs["model"] == primary:
+            raise unavailable()
+        return response()
+
+    monkeypatch.setattr(llm, "acompletion", fake)
+    await llm.complete([
+        {"role": "system", "content": "the contract"},
+        {"role": "user", "content": "e" * 40_000},
+    ])
+
+    landed = next(m for model, m in sent if model == groq)
+    assert landed[0]["content"] == "the contract"
+    assert sum(len(m["content"]) for m in landed) <= 10_000

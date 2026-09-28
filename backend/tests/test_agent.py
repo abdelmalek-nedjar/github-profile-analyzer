@@ -250,3 +250,46 @@ async def test_pinned_repositories_are_handed_over_not_left_to_a_tool_call(monke
 async def test_an_unpinned_profile_gets_the_plain_request(monkeypatch):
     opening = await opening_message(monkeypatch)
     assert opening == "Gather evidence about the GitHub user `octocat`."
+
+
+# --- the wall-clock budget ------------------------------------------------
+
+
+async def test_a_slow_gather_stops_in_time_to_synthesise(scripted, monkeypatch):
+    # the turn cap counts calls, not seconds. a slow github makes eight turns
+    # take far longer than eight fast ones, and the deadline does not grow with
+    # them -- so this stops gathering while there is still time to write.
+    monkeypatch.setattr(agent.get_settings(), "agent_gather_budget_seconds", 0.0,
+                        raising=False)
+    scripted(*[completion(tool_calls=[call("list_repos", id=str(i))]) for i in range(8)])
+
+    steps, note, early, completions = await agent.gather("u")
+    # turn one always runs: with no evidence at all there is nothing to write
+    assert len(completions) == 1
+    assert [s.tool for s in steps] == ["list_repos"]
+    assert early is True
+    assert note == ""
+
+
+async def test_the_budget_still_produces_an_analysis(scripted, monkeypatch):
+    monkeypatch.setattr(agent.get_settings(), "agent_gather_budget_seconds", 0.0,
+                        raising=False)
+    scripted(*[completion(tool_calls=[call("list_repos", id=str(i))]) for i in range(8)])
+
+    run = await agent.analyze("u")
+    assert run.markdown == "# Analysis"
+    assert run.stopped_early is True
+
+
+async def test_a_fast_gather_is_untouched(scripted, monkeypatch):
+    monkeypatch.setattr(agent.get_settings(), "agent_gather_budget_seconds", 3600.0,
+                        raising=False)
+    scripted(
+        completion(tool_calls=[call("get_user_profile", id="a")]),
+        completion(tool_calls=[call("list_repos", id="b")]),
+        completion(text="done"),
+    )
+    steps, note, early, _ = await agent.gather("u")
+    assert len(steps) == 2
+    assert early is False
+    assert note == "done"
