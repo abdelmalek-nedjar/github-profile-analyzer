@@ -84,14 +84,19 @@ async def analyze(
     # the secret first: a caller we do not recognise should not be able to spend
     # somebody else's allowance just by guessing at the header
     auth.require(http)
-    ratelimit.check(http, get_settings().rate_limit_per_hour)
+    stamp = ratelimit.check(http, get_settings().rate_limit_per_hour)
     try:
         result = await MODES[mode].analyze(request.username)
     except UserNotFound as error:
+        # every branch here ends with the caller holding nothing, so the slot
+        # goes back rather than being spent on a read that never happened
+        ratelimit.refund(http, stamp)
         raise HTTPException(404, str(error)) from error
     except (RateLimited, LLMRateLimited) as error:
+        ratelimit.refund(http, stamp)
         raise HTTPException(429, str(error)) from error
     except (GitHubError, LLMError) as error:
+        ratelimit.refund(http, stamp)
         log.exception("analysis failed for %s", request.username)
         raise HTTPException(502, str(error)) from error
 
@@ -136,16 +141,19 @@ _KINDS: tuple[tuple[type[Exception], str], ...] = (
 
 # a stream has already sent 200 and its headers by the time anything can fail,
 # so a failure has to travel as a part rather than a status code
-async def _guarded(source):
+async def _guarded(source, http: Request, stamp: float | None):
     try:
         async for frame in source:
             yield frame
     except (GitHubError, LLMError) as error:
         kind = next(name for cls, name in _KINDS if isinstance(error, cls))
         log.warning("stream failed (%s): %s", kind, error)
+        # the read is over and produced no analysis, so give the slot back
+        ratelimit.refund(http, stamp)
         yield sse.failure(kind, str(error))
     except Exception as error:
         log.exception("stream failed unexpectedly")
+        ratelimit.refund(http, stamp)
         yield sse.error(f"{type(error).__name__}: {error}")
     finally:
         # here rather than in the modes, so it lands once on every path
@@ -161,9 +169,9 @@ async def analyze_stream(
     # both before the response opens: once 200 and the headers are out there is
     # no status code left to refuse with
     auth.require(http)
-    ratelimit.check(http, get_settings().rate_limit_per_hour)
+    stamp = ratelimit.check(http, get_settings().rate_limit_per_hour)
     return StreamingResponse(
-        _guarded(MODES[mode].stream(request.username)),
+        _guarded(MODES[mode].stream(request.username), http, stamp),
         media_type="text/event-stream",
         headers=sse.HEADERS,
     )

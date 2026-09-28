@@ -87,6 +87,20 @@ def _api_key_for(model: str) -> str:
     return key
 
 
+def _chain(model: str) -> list[str]:
+    # the requested model first, then the configured fallbacks, no repeats
+    chain = [model]
+    for name in get_settings().llm_fallbacks:
+        if name not in chain:
+            chain.append(name)
+    return chain
+
+
+def _capped(model: str, max_tokens: int) -> int:
+    ceiling = get_settings().llm_token_caps.get(model)
+    return min(max_tokens, ceiling) if ceiling else max_tokens
+
+
 async def _call_with_retries(model: str, description: str, **kwargs):
     settings = get_settings()
     for attempt in range(1, settings.llm_max_attempts + 1):
@@ -115,6 +129,35 @@ async def _call_with_retries(model: str, description: str, **kwargs):
             raise LLMError(f"{model}: {type(error).__name__}: {error}") from error
 
 
+async def _call_with_chain(model: str, description: str, *, max_tokens: int, **kwargs):
+    # two levels: _call_with_retries rides out a model being briefly unwell,
+    # this moves on when it is not brief. a rate limit advances too -- free-tier
+    # quotas are counted per model, so the next one may well answer.
+    #
+    # returns the model that actually answered, because the caller records it
+    # and computes a price from it.
+    chain = _chain(model)
+    last: LLMError | None = None
+
+    for position, candidate in enumerate(chain, start=1):
+        try:
+            response = await _call_with_retries(
+                candidate, description, max_tokens=_capped(candidate, max_tokens), **kwargs
+            )
+            if position > 1:
+                log.info("%s answered after %d model(s) failed", candidate, position - 1)
+            return candidate, response
+        except LLMError as error:
+            # a missing provider key lands here too, which is what we want: an
+            # unconfigured fallback is skipped rather than fatal
+            last = error
+            if position < len(chain):
+                log.warning("%s failed (%s), falling back to %s",
+                            candidate, type(error).__name__, chain[position])
+
+    raise last
+
+
 async def complete(
     messages: list[dict[str, Any]],
     *,
@@ -131,7 +174,7 @@ async def complete(
     # omitted entirely when unset: gemini 3 deprecates it and wants its own default
     optional = {} if temperature is None else {"temperature": temperature}
 
-    response = await _call_with_retries(
+    model, response = await _call_with_chain(
         model,
         "completion",
         messages=messages,
@@ -208,28 +251,24 @@ def _merge_tool_call_delta(parts: dict[int, dict[str, str]], delta: Any) -> None
             slot["arguments"] += function.arguments
 
 
-async def stream_complete(
+async def _stream_once(
+    model: str,
     messages: list[dict[str, Any]],
-    *,
-    model: str | None = None,
-    tools: list[dict[str, Any]] | None = None,
-    max_tokens: int | None = None,
-    temperature: float | None = None,
+    tools: list[dict[str, Any]] | None,
+    max_tokens: int,
+    temperature: float | None,
 ) -> AsyncIterator[StreamEvent]:
-    settings = get_settings()
-    model = model or settings.llm_model
-    temperature = settings.llm_temperature if temperature is None else temperature
     optional = {} if temperature is None else {"temperature": temperature}
     started = time.perf_counter()
 
-    # only the setup call is retried: once chunks have been yielded, retrying
-    # would replay text the caller has already seen
+    # only the setup call is retried here: switching models mid-stream is the
+    # caller's decision, because only it knows what has already been sent on
     stream = await _call_with_retries(
         model,
         "stream",
         messages=messages,
         tools=tools,
-        max_tokens=max_tokens or settings.llm_max_tokens,
+        max_tokens=max_tokens,
         stream=True,
         stream_options={"include_usage": True},
         **optional,
@@ -308,3 +347,42 @@ async def stream_complete(
         elapsed_ms, finish_reason, len(tool_calls),
     )
     yield Finished(completion)
+
+
+async def stream_complete(
+    messages: list[dict[str, Any]],
+    *,
+    model: str | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    max_tokens: int | None = None,
+    temperature: float | None = None,
+) -> AsyncIterator[StreamEvent]:
+    settings = get_settings()
+    requested = model or settings.llm_model
+    budget = max_tokens or settings.llm_max_tokens
+    temperature = settings.llm_temperature if temperature is None else temperature
+
+    chain = _chain(requested)
+    last: LLMError | None = None
+
+    for position, candidate in enumerate(chain, start=1):
+        sent = False
+        try:
+            async for event in _stream_once(
+                candidate, messages, tools, _capped(candidate, budget), temperature
+            ):
+                sent = True
+                yield event
+            return
+        except LLMError as error:
+            # the whole reason the fallback lives out here. once a chunk has
+            # reached the caller it is on somebody's screen, and a second model
+            # would start the sentence again rather than continue it.
+            if sent:
+                raise
+            last = error
+            if position < len(chain):
+                log.warning("%s stream failed (%s), falling back to %s",
+                            candidate, type(error).__name__, chain[position])
+
+    raise last

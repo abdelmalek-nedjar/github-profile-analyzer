@@ -35,6 +35,9 @@ def fast_retries(monkeypatch):
     monkeypatch.setattr(settings, "llm_retry_base_seconds", 0.001, raising=False)
     monkeypatch.setattr(settings, "llm_max_attempts", 4, raising=False)
     monkeypatch.setattr(settings, "gemini_api_key", "test-key", raising=False)
+    # the tests above are about one model's retries, so the chain is off for
+    # them. the chain's own tests switch it back on explicitly.
+    monkeypatch.setattr(settings, "llm_fallbacks", [], raising=False)
 
 
 def scripted(monkeypatch, *outcomes):
@@ -132,3 +135,160 @@ async def test_the_stream_setup_call_is_retried(monkeypatch):
     assert isinstance(events[0], llm.TextChunk)
     assert events[0].text == "hi"
     assert isinstance(events[-1], llm.Finished)
+
+
+# --- the fallback chain ---------------------------------------------------
+
+
+def chain(monkeypatch, *models):
+    monkeypatch.setattr(llm.get_settings(), "llm_fallbacks", list(models), raising=False)
+
+
+def by_model(monkeypatch, outcomes):
+    # outcomes maps a model to an exception or a response; anything unlisted
+    # answers normally
+    seen = []
+
+    async def fake(**kwargs):
+        seen.append(kwargs["model"])
+        outcome = outcomes.get(kwargs["model"], response("answered"))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(llm, "acompletion", fake)
+    return seen
+
+
+async def test_a_dead_model_falls_through_to_the_next(monkeypatch):
+    primary = llm.get_settings().llm_model
+    chain(monkeypatch, "gemini/second")
+    seen = by_model(monkeypatch, {primary: unavailable()})
+
+    result = await llm.complete([{"role": "user", "content": "x"}])
+    assert result.text == "answered"
+    # the primary uses up its four attempts first, then the next one answers
+    assert seen == [primary] * 4 + ["gemini/second"]
+
+
+async def test_the_completion_records_the_model_that_answered(monkeypatch):
+    # the caller logs this and prices the call from it, so it has to be the
+    # model that really replied and not the one we asked for first
+    primary = llm.get_settings().llm_model
+    chain(monkeypatch, "gemini/second")
+    by_model(monkeypatch, {primary: unavailable()})
+
+    result = await llm.complete([{"role": "user", "content": "x"}])
+    assert result.model == "gemini/second"
+
+
+async def test_a_rate_limit_also_advances_the_chain(monkeypatch):
+    # free-tier quotas are counted per model, so the next one may well answer
+    primary = llm.get_settings().llm_model
+    chain(monkeypatch, "gemini/second")
+    seen = by_model(monkeypatch, {primary: RateLimitError("quota", "gemini", "m")})
+
+    result = await llm.complete([{"role": "user", "content": "x"}])
+    assert result.model == "gemini/second"
+    assert seen.count(primary) == 1  # advanced rather than retried
+
+
+async def test_an_unconfigured_fallback_is_skipped_not_fatal(monkeypatch):
+    primary = llm.get_settings().llm_model
+    chain(monkeypatch, "groq/openai/gpt-oss-120b", "gemini/third")
+    monkeypatch.setattr(llm.get_settings(), "groq_api_key", None, raising=False)
+    seen = by_model(monkeypatch, {primary: unavailable()})
+
+    result = await llm.complete([{"role": "user", "content": "x"}])
+    assert result.model == "gemini/third"
+    assert "groq/openai/gpt-oss-120b" not in seen
+
+
+async def test_when_every_model_fails_the_last_error_surfaces(monkeypatch):
+    primary = llm.get_settings().llm_model
+    chain(monkeypatch, "gemini/second")
+    by_model(monkeypatch, {primary: unavailable(), "gemini/second": unavailable()})
+
+    with pytest.raises(llm.LLMError, match="after 4 attempts"):
+        await llm.complete([{"role": "user", "content": "x"}])
+
+
+async def test_a_capped_model_gets_the_smaller_budget(monkeypatch):
+    # groq counts max_tokens as reserved against 8,000 a minute, so a fallback
+    # onto it cannot carry the committed sizing
+    primary = llm.get_settings().llm_model
+    chain(monkeypatch, "groq/openai/gpt-oss-120b")
+    monkeypatch.setattr(llm.get_settings(), "groq_api_key", "k", raising=False)
+    monkeypatch.setattr(llm.get_settings(), "llm_token_caps",
+                        {"groq/openai/gpt-oss-120b": 1500}, raising=False)
+    sent = []
+
+    async def fake(**kwargs):
+        sent.append((kwargs["model"], kwargs["max_tokens"]))
+        if kwargs["model"] == primary:
+            raise unavailable()
+        return response()
+
+    monkeypatch.setattr(llm, "acompletion", fake)
+    await llm.complete([{"role": "user", "content": "x"}], max_tokens=4000)
+
+    assert sent[0] == (primary, 4000)
+    assert sent[-1] == ("groq/openai/gpt-oss-120b", 1500)
+
+
+def one_chunk(content, finish="stop", usage=True):
+    return SimpleNamespace(
+        choices=[SimpleNamespace(
+            finish_reason=finish,
+            delta=SimpleNamespace(content=content, tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=5, completion_tokens=1) if usage else None,
+        _hidden_params={},
+    )
+
+
+async def test_a_stream_falls_back_when_setup_fails(monkeypatch):
+    primary = llm.get_settings().llm_model
+    chain(monkeypatch, "gemini/second")
+    seen = []
+
+    async def fake(**kwargs):
+        seen.append(kwargs["model"])
+        if kwargs["model"] == primary:
+            raise unavailable()
+
+        async def chunks():
+            yield one_chunk("hi")
+
+        return chunks()
+
+    monkeypatch.setattr(llm, "acompletion", fake)
+    events = [e async for e in llm.stream_complete([{"role": "user", "content": "x"}])]
+
+    assert events[0].text == "hi"
+    assert events[-1].completion.model == "gemini/second"
+
+
+async def test_a_stream_does_not_fall_back_once_text_is_out(monkeypatch):
+    # the text is already on somebody's screen, so a second model would start
+    # the sentence again rather than continue it
+    primary = llm.get_settings().llm_model
+    chain(monkeypatch, "gemini/second")
+    seen = []
+
+    async def fake(**kwargs):
+        seen.append(kwargs["model"])
+
+        async def chunks():
+            yield one_chunk("par", finish=None, usage=False)
+            raise unavailable()
+
+        return chunks()
+
+    monkeypatch.setattr(llm, "acompletion", fake)
+    got = []
+    with pytest.raises(llm.LLMError):
+        async for event in llm.stream_complete([{"role": "user", "content": "x"}]):
+            got.append(event)
+
+    assert [e.text for e in got] == ["par"]
+    assert seen == [primary]  # never reached the second model

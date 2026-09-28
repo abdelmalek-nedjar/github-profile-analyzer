@@ -49,6 +49,22 @@ class Settings(BaseSettings):
     llm_max_attempts: int = 4
     llm_retry_base_seconds: float = 2.0
 
+    # tried in order once the primary has used up its attempts. same-provider
+    # hops first: "high demand" is reported per model, so another gemini is the
+    # cheapest thing that actually fixes the 503 this was built for.
+    llm_fallbacks: list[str] = [
+        "gemini/gemini-3.5-flash",
+        "gemini/gemini-3.7-flash",
+        "gemini/gemini-3.8-flash",
+    ]
+
+    # ceilings for a fallback that cannot take the committed sizing. groq is
+    # deliberately absent from the chain above rather than capped into it: its
+    # free tier is 8,000 tokens a minute counting max_tokens as reserved, and
+    # synthesis sends ~9,500 prompt tokens, so it would 429 before any ceiling
+    # applied. add it here and to llm_fallbacks only alongside smaller evidence.
+    llm_token_caps: dict[str, int] = {"groq/openai/gpt-oss-120b": 1_500}
+
     # --- pipeline sizing ---
     # dials for how much evidence reaches the model. groq's free tier counts
     # max_tokens against an 8000/minute budget shared by every call, so these

@@ -18,6 +18,12 @@ _TICKED = re.compile(r"`([^`\n]{2,60})`")
 _PROJECT_BULLET = re.compile(r"^\s*[*\-+]\s+\**`([^`\n]{2,60})`\**\s*[:—-]", re.M)
 # the same claim with bold instead of ticks: **FastAPI:** or **Typer**:
 _PROJECT_BOLD = re.compile(r"^\s*[*\-+]\s+\*\*([^*\n]{2,60}?)\s*:?\s*\*\*\s*:?", re.M)
+# a markdown link spelling out owner/name is the least ambiguous citation there
+# is, and it was the one form nothing read. sindresorhus cited
+# [sindresorhus/got](...) and scored nothing for it: `got` and `ky` are under the
+# bare-name guard, and a link is neither a tick nor a bold. credit only, like
+# _PROJECT_BOLD -- a link that matches nothing is a rename, not an invention.
+_PROJECT_LINK = re.compile(r"\[([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\]\(")
 # things that are ticked constantly and are never repository claims
 _NOT_REPOS = {
     "package.json", "requirements.txt", "pyproject.toml", "go.mod", "cargo.toml",
@@ -36,6 +42,12 @@ _LEVEL_WORDS = re.compile(
 _LEVEL_STRUCTURE = re.compile(
     r"(level judgement|seniority|\bI (?:would )?(?:categorise|categorize|classify|"
     r"place|rate|assess|judge)\b[^.\n]{0,80}\blevel\b|"
+    # fourth extension. octocat came back "I would categorize this account as a
+    # **Demonstration/Maintenance Engineer**" -- levelling under an invented
+    # label with no seniority word anywhere near it. the bold is the tell: the
+    # model emphasises the label it just assigned.
+    r"\bI (?:would )?(?:categorise|categorize|classify|place|rate|assess|judge)\b"
+    r"[^.\n]{0,80}\*\*|"
     r"\blevel\b[^.\n]{0,20}:|"
     # a heading is the model levelling under its own invented label. third time
     # the vocabulary has been extended -- headings do not carry a colon.
@@ -133,8 +145,12 @@ def citations(markdown: str, real_repos: list[str]) -> tuple[list[str], list[str
     # ticked only: this set decides fabrications, and a bold name that matches
     # nothing is usually a rename, not an invention
     presented = set(_PROJECT_BULLET.findall(markdown))
-    # ticked or bold: this set only ever credits a citation
-    claimed = {t.strip("`* ") for t in _PROJECT_BOLD.findall(markdown)} | presented
+    # ticked, bold or linked: this set only ever credits a citation
+    claimed = (
+        {t.strip("`* ") for t in _PROJECT_BOLD.findall(markdown)}
+        | set(_PROJECT_LINK.findall(markdown))
+        | presented
+    )
     cited: set[str] = set()
     hallucinated: list[str] = []
     unmatched: list[str] = []

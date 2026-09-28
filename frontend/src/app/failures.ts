@@ -29,8 +29,10 @@ const COPY: Record<string, Copy> = {
     retry: true,
   },
   "model-unavailable": {
+    // no attempt count: a failure during setup is retried with backoff, one
+    // mid-stream is not, and this copy cannot tell which it got
     heading: "The model did not answer",
-    body: "It failed four attempts with backoff. This is usually brief.",
+    body: "The provider is not responding. These outages are usually brief.",
     retry: true,
   },
 };
@@ -41,8 +43,27 @@ const UNKNOWN: Copy = {
   retry: true,
 };
 
+const DETAIL_LIMIT = 150;
+
+// provider errors arrive as a chain of exception class names with the raw
+// upstream body appended -- escaped json, bytes literals and all. the one useful
+// sentence is inside that body, at the far end, so truncating the front keeps
+// exactly the wrong half. pull the status and the provider's own words instead,
+// and fall back to a trimmed head when the shape is not one we recognise.
+function shorten(message: string): string {
+  const flat = message.replace(/\s+/g, " ").trim();
+
+  const said = flat.match(/"message":\s*"([^"]{10,})"/);
+  const code = flat.match(/"code":\s*(\d{3})/);
+  if (said) {
+    return [code?.[1], said[1]].filter(Boolean).join(" — ").slice(0, DETAIL_LIMIT);
+  }
+
+  return flat.length > DETAIL_LIMIT ? flat.slice(0, DETAIL_LIMIT - 1) + "…" : flat;
+}
+
 export function copyFor(failure: Failure): Copy & { detail: string } {
-  // the raw message is kept: it is the only thing that helps when the kind is
-  // right but the cause is not what the copy assumes
-  return { ...(COPY[failure.kind] ?? UNKNOWN), detail: failure.message };
+  // some detail is kept: it is the only thing that helps when the kind is right
+  // but the cause is not what the copy assumes
+  return { ...(COPY[failure.kind] ?? UNKNOWN), detail: shorten(failure.message) };
 }
