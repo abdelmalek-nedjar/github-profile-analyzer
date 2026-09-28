@@ -45,8 +45,12 @@ class Settings(BaseSettings):
     llm_temperature: float | None = None
 
     # transient 503s from gemini are common enough that one untried failure
-    # per eval sweep was landing in the scores as a real result
-    llm_max_attempts: int = 4
+    # per eval sweep was landing in the scores as a real result. two rather
+    # than four because the chain below multiplies this: four models at four
+    # attempts is 28-84s of backoff alone, against vercel's 60s ceiling, so a
+    # full outage would time out instead of showing the failure message. a
+    # second model is a better answer to a 503 than a third attempt anyway.
+    llm_max_attempts: int = 2
     llm_retry_base_seconds: float = 2.0
 
     # tried in order once the primary has used up its attempts. same-provider

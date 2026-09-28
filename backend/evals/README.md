@@ -102,6 +102,22 @@ Two vocabularies were tried and abandoned. Enumerating domains failed on
 failed on `octocat`'s "Apprentice/Maintainer". Both checks now look for the act
 — *was a domain stated*, *was a level assigned* — rather than the words.
 
+### Asking for two figures broke the check that wanted them
+
+The confidence note used to be a sentence, and `_REPO_COUNT` read a number
+followed by the noun. Phase 10 asked for two figures instead of one, the model
+answered with a labelled list — `**Public Repositories Observed**: 9`,
+`- **Public repositories:** 88` — and the number moved to the other side of
+the noun. Three of forty runs scored a correct and more informative note as
+missing. The same sweep lost a domain to a quotation mark: `octocat` came back
+*Their "domain" is exclusively the lifecycle of GitHub operations*, and
+`domain is` does not match `domain" is`.
+
+Both are the phase 6 lesson again, now for the eleventh and twelfth time:
+**a check regex breaks on formatting, not on meaning.** Every prompt change
+that alters the *shape* of an answer should be assumed to have broken a check
+that read the old shape, and the output read before the score is believed.
+
 ## There is no "too sparse to analyse" refusal, on purpose
 
 PLAN.md listed one as a Phase 8 error state. It was not built, because the evals
@@ -170,3 +186,33 @@ in the evidence, so they are now included.
 The limit this leaves: nothing detects the model calling a pinned org
 repository *theirs* rather than one they founded or contributed to. The prompt
 asks for the distinction; no check enforces it.
+
+## Pinning is a preference, not just a permission
+
+Making pinned repositories *citable* made them allowed. Nothing made them
+preferred. `SELECT_SYSTEM` said "prefer repositories that are pinned" and
+`agent._opening` hands them over before the loop starts, but
+`SYNTHESIS_SYSTEM` — the step that actually decides which projects are notable
+— mentioned pinning only as an ownership warning. A repository the person
+pointed at ranked there exactly like one they pushed once and forgot.
+
+It shows up as an omission rather than an error, so no check saw it. The
+measurement that does is blunt: **how many of a person's pinned repositories
+does the analysis name?** Across the 40-run sweep it was **108/176, 61%**,
+and worst on the profiles with six pins — `sindresorhus` 2-3 of 6, `swyxio`
+1-3 of 5. Three of `sindresorhus`'s pins were never named in any of four runs.
+
+Synthesis now starts from the pinned list, and passing one over requires a
+clause saying why. Re-measured on the same fixtures: **121/176, 69%**, pins
+never named in any run down from eight to five, median citations 5 → 6 in
+both modes, and four analyses carry a reservation — *"while thinner than the
+others, lacking a comprehensive README, it is worth noting for..."* — where
+none did before. The clause mostly moved the model to *include* the pin with
+its reservation stated rather than to justify dropping it, which is the more
+useful of the two.
+
+The limits, both real. The clause is not reliable: one of four runs on a
+six-pin profile still drops a pin in silence. And nothing enforces it, because
+a check would have to know *which* pin was passed over — the same problem as
+detecting a mis-attributed org repository above. Pinned coverage is a number to
+watch after prompt changes, not a gate.
