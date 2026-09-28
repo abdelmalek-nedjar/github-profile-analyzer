@@ -17,7 +17,13 @@ const SECRET = process.env.INTERNAL_API_KEY;
 // a gathering run is eight model calls and thirty to sixty seconds, which is far
 // past the default a serverless platform gives a function. the platform reads
 // this out of the build output; locally it means nothing.
-export const maxDuration = 60;
+//
+// 300 because that is both the default and the maximum on vercel's hobby plan
+// with fluid compute. the 60 that stood here was not a platform limit at all --
+// it was us lowering one, and it cut the stream on slow reads: the function died
+// before synthesis wrote a token, so nothing reached the page and no failure
+// part could be sent either. the real bound is now the backend, not this line.
+export const maxDuration = 300;
 
 export async function POST(request: Request) {
   let username: unknown;

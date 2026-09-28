@@ -113,8 +113,23 @@ async def _opening(username: str) -> list[dict[str, Any]]:
     ]
 
 
+# the turn cap counts calls; this counts seconds, because a slow github makes
+# the same eight turns take several times as long and the platform's deadline
+# does not grow with them. stopping here leaves time to synthesise what was
+# gathered, and a partial answer beats a blank page.
+def _out_of_time(started: float, turn: int, username: str) -> bool:
+    spent = time.perf_counter() - started
+    # never on the first turn: with no evidence at all there is nothing to write
+    if turn == 1 or spent <= get_settings().agent_gather_budget_seconds:
+        return False
+    log.warning("agent spent %.0fs gathering for %s, synthesising at turn %d",
+                spent, username, turn)
+    return True
+
+
 async def gather(username: str) -> tuple[list[Step], str, bool, list[Completion]]:
     settings = get_settings()
+    started = time.perf_counter()
     messages = await _opening(username)
 
     steps: list[Step] = []
@@ -122,6 +137,8 @@ async def gather(username: str) -> tuple[list[Step], str, bool, list[Completion]
     stopped_early = True
 
     for turn in range(1, settings.agent_max_turns + 1):
+        if _out_of_time(started, turn, username):
+            return steps, "", stopped_early, completions
         completion = await complete(messages, tools=tools.SCHEMAS)
         completions.append(completion)
 
@@ -174,6 +191,7 @@ async def analyze(username: str) -> AgentRun:
 
 async def stream(username: str) -> AsyncIterator[str]:
     settings = get_settings()
+    started = time.perf_counter()
     yield sse.start(username, "agent")
 
     # after start, not before: a failure here travels as a part, and a part needs
@@ -185,6 +203,8 @@ async def stream(username: str) -> AsyncIterator[str]:
     closing_note = ""
 
     for turn in range(1, settings.agent_max_turns + 1):
+        if _out_of_time(started, turn, username):
+            break
         completion = None
         # the gathering turns emit no text-delta: whatever the model writes here
         # is it reasoning aloud, not the analysis

@@ -240,6 +240,32 @@ export default function Home() {
             </p>
           )}
 
+          {/* the stream stopped without writing anything and without saying why:
+              no text, no named failure, no transport error. that is what a cut
+              connection looks like from here -- the serverless function hit its
+              ceiling and died mid-stream, so no finish part was ever sent. every
+              other branch is false in that state, which left the column blank. */}
+          {started && !busy && analysis === "" && !failure && !error && (
+            <div className="max-w-lg border-l-2 border-[#b4552f] pl-4">
+              <h2 className="font-display text-xl font-medium tracking-[-0.02em]">
+                The read stopped before the writing
+              </h2>
+              <p className="mt-1.5 leading-relaxed text-[#5b6472]">
+                The evidence beside this was gathered, then the connection closed
+                before the analysis arrived. Reading a smaller profile usually works.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (totals.username) sendMessage({ text: totals.username });
+                }}
+                className="mt-4 border border-ink/25 px-3 py-1.5 font-mono text-xs uppercase tracking-widest"
+              >
+                Read again
+              </button>
+            </div>
+          )}
+
           {analysis !== "" && (
             <article className="reading max-w-2xl">
               <Streamdown animated isAnimating={status === "streaming"}>
