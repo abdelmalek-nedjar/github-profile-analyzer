@@ -99,21 +99,23 @@ def render_evidence(steps: list[Step], closing_note: str) -> str:
     return "\n\n".join(blocks) if blocks else "(no evidence was gathered)"
 
 
-async def _require_user(username: str) -> None:
-    # the one fetch in this module allowed to fail. tools.execute never raises,
-    # so without this a typo comes back as a tool result and the model writes
-    # confidently about somebody who does not exist -- through three more model
-    # calls, since nothing in the loop knows anything is wrong. cached, so the
-    # agent's own get_user_profile call moments later costs nothing.
+async def _opening(username: str) -> list[dict[str, Any]]:
+    # the profile fetch is the one call in this module allowed to fail. tools
+    # .execute never raises, so without it a typo comes back as a tool result and
+    # the model writes confidently about somebody who does not exist -- through
+    # three more model calls, since nothing in the loop knows anything is wrong.
+    # both fetches are cached, so the agent repeating either costs nothing.
     await client.get_user_profile(username)
+    pinned = await client.get_pinned_repos(username)
+    return [
+        {"role": "system", "content": prompts.AGENT_SYSTEM},
+        {"role": "user", "content": prompts.agent_opening(username, pinned)},
+    ]
 
 
 async def gather(username: str) -> tuple[list[Step], str, bool, list[Completion]]:
     settings = get_settings()
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": prompts.AGENT_SYSTEM},
-        {"role": "user", "content": f"Gather evidence about the GitHub user `{username}`."},
-    ]
+    messages = await _opening(username)
 
     steps: list[Step] = []
     completions: list[Completion] = []
@@ -153,7 +155,6 @@ async def gather(username: str) -> tuple[list[Step], str, bool, list[Completion]
 
 async def analyze(username: str) -> AgentRun:
     started = time.perf_counter()
-    await _require_user(username)
     steps, closing_note, stopped_early, completions = await gather(username)
 
     written = await write_analysis(username, render_evidence(steps, closing_note))
@@ -175,14 +176,10 @@ async def stream(username: str) -> AsyncIterator[str]:
     settings = get_settings()
     yield sse.start(username, "agent")
 
-    # after start, not before: the failure travels as a part, and a part needs a
-    # message to attach to. pipeline.stream orders it the same way.
-    await _require_user(username)
+    # after start, not before: a failure here travels as a part, and a part needs
+    # a message to attach to. pipeline.stream orders it the same way.
+    messages = await _opening(username)
 
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": prompts.AGENT_SYSTEM},
-        {"role": "user", "content": f"Gather evidence about the GitHub user `{username}`."},
-    ]
     steps: list[Step] = []
     completions: list[Completion] = []
     closing_note = ""

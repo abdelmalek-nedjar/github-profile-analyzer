@@ -52,8 +52,9 @@ Do not stop before you have all of these:
 - languages for the repositories that are not forks
 - dependency files for the repositories you expect to be named
 - READMEs for the three or four strongest repositories, so the analysis has
-  more than two projects to choose between
-- either the pinned repositories or the recent activity
+  more than two projects to choose between, and the pinned ones are named
+  first unless the evidence says otherwise
+- the recent activity
 
 The analysis cannot claim a framework that no dependency file showed, so \
 skipping that call does not save work, it produces a wrong answer.
@@ -87,10 +88,13 @@ Three things are required:
 
 1. A level judgement with the reasoning attached. Never state a level bare.
    Say what in the evidence supports it, and what would change your mind.
-2. A closing confidence note. Give the number of repositories you saw as a
-   figure -- "a significant portion of his public footprint" is not a number,
-   write the count -- then the date range of the evidence, and the fact that
-   private and employer repositories are invisible here.
+2. A closing confidence note. Give two figures, not one: how many public
+   repositories the account has, and how many of them you actually read in
+   detail. "19 repositories observed" when five were read is a claim of
+   coverage you did not have. Write them as numbers -- "a significant portion
+   of his public footprint" is not a number. Then the date range of the
+   evidence, and the fact that private and employer repositories are invisible
+   here.
 3. A statement about trajectory. Compare the early repositories against the
    recent ones and say what changed. If nothing meaningful changed, say that
    in as many words -- a steady focus is a finding. What is not acceptable is
@@ -167,6 +171,24 @@ def render_pinned(pinned: list[PinnedRepo]) -> str:
             + ([p.description] if p.description else [])
         )
         for p in pinned
+    )
+
+
+def agent_opening(username: str, pinned: list[PinnedRepo]) -> str:
+    # pinned repositories are handed over rather than left to a tool call. the
+    # agent picks its own tools and sometimes never asks for them, and then it
+    # reads whatever sits at the top of a list sorted by date -- so the analysis
+    # misses the work the person themselves put first.
+    ask = f"Gather evidence about the GitHub user `{username}`."
+    if not pinned:
+        return ask
+    return (
+        f"{ask}\n\nThey pinned these themselves. Pinning is the one thing on a "
+        "profile the person chose deliberately, so read it as their own claim "
+        "about what matters, and get READMEs for these before anything picked by "
+        "date. A pinned repository can belong to somebody else -- check the owner "
+        "before crediting it to them.\n"
+        f"{render_pinned(pinned)}"
     )
 
 

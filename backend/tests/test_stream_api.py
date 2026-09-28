@@ -61,7 +61,11 @@ def stream_client(monkeypatch):
     async def found(username):
         return object()
 
+    async def nothing_pinned(username):
+        return []
+
     monkeypatch.setattr(agent.client, "get_user_profile", found)
+    monkeypatch.setattr(agent.client, "get_pinned_repos", nothing_pinned)
     monkeypatch.setattr(agent, "stream_complete", fake_stream_complete)
     monkeypatch.setattr("app.analysis.synthesis.stream_complete", fake_synthesis)
     monkeypatch.setattr(agent.tools, "execute", fake_execute)

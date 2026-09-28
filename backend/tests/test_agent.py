@@ -43,12 +43,16 @@ def scripted(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def user_exists(monkeypatch):
-    # the loop checks the account is real before its first model call, so every
-    # other test here needs that check to pass without touching github
+    # the opening message checks the account is real and carries its pinned
+    # repositories, so every other test here needs both without touching github
     async def found(username):
         return object()
 
+    async def nothing_pinned(username):
+        return []
+
     monkeypatch.setattr(agent.client, "get_user_profile", found)
+    monkeypatch.setattr(agent.client, "get_pinned_repos", nothing_pinned)
 
 
 @pytest.fixture(autouse=True)
@@ -203,3 +207,46 @@ async def test_a_missing_user_fails_before_any_model_call(monkeypatch):
     with pytest.raises(UserNotFound):
         await agent.analyze("ghost")
     assert asked == []
+
+
+# --- the pinned repositories reach the model ------------------------------
+
+
+class Pin:
+    full_name = "octocat/CVision"
+    language = "JavaScript"
+    stargazer_count = 3
+    topics: list[str] = []
+    description = "an intelligent web application"
+
+
+async def opening_message(monkeypatch):
+    seen = []
+
+    async def recording(messages, **kwargs):
+        seen.append(messages)
+        return completion(text="done")
+
+    monkeypatch.setattr(agent, "complete", recording)
+    monkeypatch.setattr("app.analysis.synthesis.complete",
+                        lambda *a, **k: _async(completion("# Analysis")))
+    await agent.analyze("octocat")
+    return seen[0][1]["content"]
+
+
+async def test_pinned_repositories_are_handed_over_not_left_to_a_tool_call(monkeypatch):
+    # the agent chooses its own tools and sometimes never asks for pinned, and
+    # then it reads whatever sits at the top of a list sorted by date
+    async def pinned(username):
+        return [Pin()]
+
+    monkeypatch.setattr(agent.client, "get_pinned_repos", pinned)
+
+    opening = await opening_message(monkeypatch)
+    assert "octocat/CVision" in opening
+    assert "pinned these themselves" in opening
+
+
+async def test_an_unpinned_profile_gets_the_plain_request(monkeypatch):
+    opening = await opening_message(monkeypatch)
+    assert opening == "Gather evidence about the GitHub user `octocat`."
