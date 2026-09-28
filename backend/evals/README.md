@@ -22,7 +22,8 @@ after the freeze is offline, deterministic and free of GitHub calls.
 `freeze.py` refuses to run into a short-lived cache, because fixtures that
 expire mid-sweep start silently hitting the network.
 
-2,344 files, committed on purpose. Most of them are cached 404s
+2,383 files, committed on purpose. Phase 10 added 39 of them: once the agent
+is handed the pinned repositories it fetches READMEs it never used to ask for. Most of them are cached 404s
 costing no bytes — they are the whole point of `cache._MISS`. Delete them and
 every run refetches ~1,200 absent dependency files.
 
@@ -71,7 +72,20 @@ The lesson worth keeping is that a check firing tells you *something* is wrong,
 not *who* is wrong. Nine of the twelve defects phase 6 chased were ours: seven
 check bugs, one harness bug, and this one. Only three were the model.
 
-Both modes now score 20/20 on the golden set with no hallucinations.
+Both modes score 20/20 on the golden set with no hallucinations, over two runs
+each -- 40 runs, 0 fabricated repository names.
+
+Phase 10 added two more to the tally of defects that were ours. A sweep reported
+18/20 and 19/20 and looked like a regression from a prompt change; both causes
+were checks. `octocat` levelled itself "a **Demonstration/Maintenance
+Engineer**", which carries no seniority word and so matched no vocabulary -- the
+bold is now the signal, because the model emphasises the label it assigns. And
+`sindresorhus` cited `[sindresorhus/got](...)`, a markdown link naming owner and
+repository, which nothing read: `got` and `ky` are under the six-character
+bare-name guard, and a link is neither a tick nor a bold.
+
+Ten of fifteen defects these evals have chased were in the checks or the
+harness. Read the output before the score.
 
 **Checked as coverage, not as headings** — role, domain, languages, frameworks,
 notable projects, activity, collaboration, trajectory.

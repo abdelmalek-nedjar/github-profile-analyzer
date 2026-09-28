@@ -22,7 +22,7 @@ person's work was invisible.
   20/20 with zero fabricated repository names.
 - **The eval fixtures are the production cache pointed somewhere else.** There is
   no fixture machinery. `CACHE_DIR=evals/fixtures` with a long TTL *is* the
-  fixture store, so the suite is offline, deterministic and free — 2,344 frozen
+  fixture store, so the suite is offline, deterministic and free — 2,383 frozen
   payloads, most of them cached 404s.
 - **Two paths were built and measured against each other.** A fixed pipeline and
   a tool-calling agent, sharing one synthesis step so the comparison isolates a
@@ -39,12 +39,13 @@ person's work was invisible.
 
 Stated because the app states its own:
 
-- **The agent sometimes skips pinned repositories.** Pinned repos are the one
-  human-curated signal on a profile, and the agent chooses its own tools, so on
-  some runs it never asks. The pipeline fetches them unconditionally and does not
-  have this problem. Being fixed.
-- **The confidence note reports repositories *listed*, not repositories
-  *examined*.** A run that lists 19 and deep-reads 5 still says 19.
+- **A stream cannot change models once it has started.** The provider chain
+  falls back freely up to the first token; after that the text is already on
+  screen, and a second model would restart the sentence rather than continue it.
+- **Groq is not in the fallback chain.** Its free tier allows 8,000 tokens a
+  minute counting `max_tokens` as reserved, and synthesis sends ~9,500 prompt
+  tokens, so it would be refused before any ceiling applied. The machinery
+  supports it; using it needs smaller evidence.
 - **Public evidence only.** Private and employer work is invisible, so every read
   understates experience. The UI says so permanently rather than in a dismissible
   notice.
@@ -159,7 +160,7 @@ listening, so use `--retry-all-errors`.
 ## Checks
 
 ```bash
-cd backend && uv run ruff check . && uv run pytest    # 237 tests
+cd backend && uv run ruff check . && uv run pytest    # 250 tests
 cd frontend && npx tsc --noEmit && npm run lint
 ```
 
