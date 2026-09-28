@@ -74,8 +74,17 @@ _CONFIDENCE_CUES = re.compile(
 )
 # the count is emphasised, thousands-separated and qualified in whatever word
 # the model picked, so "**1,140** public repositories" and "8 total
-# repositories" both have to match as readily as "54 repositories"
-_REPO_COUNT = re.compile(r"\b(\d[\d,]{0,6})[*_]*\s+(?:\w+\s+){0,2}repositor", re.I)
+# repositories" both have to match as readily as "54 repositories". the second
+# alternative is the label form -- "**Public Repositories Observed**: 9" and
+# "- **Public repositories:** 88" put the number after the noun, which no
+# amount of widening the first alternative reaches. asking for two figures is
+# what moved the model to a labelled list, so the check that wanted them is
+# the one the new instruction broke.
+_REPO_COUNT = re.compile(
+    r"\b\d[\d,]{0,6}[*_]*\s+(?:\w+\s+){0,3}repositor"
+    r"|repositor\w*[^:\n]{0,30}:[*_\s]*\d",
+    re.I,
+)
 
 _SHIFT_CLAIM = re.compile(
     r"\b(shift(?:ed|ing)?|pivot(?:ed|ing)?|transition(?:ed|ing)?|moved)\b"
@@ -93,8 +102,11 @@ _SHIFT_DENIAL = re.compile(
 # domains failed on sindresorhus, whose answer was "developer tooling".
 _COVERAGE_PATTERNS = {
     "role": r"engineer|developer|scientist|researcher|student|analyst|architect|maintainer",
+    # domain\W{0,3}is rather than "domain is": octocat came back Their
+    # "domain" is exclusively the lifecycle of GitHub operations, and the
+    # closing quote mark was the whole difference between covered and not
     "domain": (r"primary domain|works? (?:in|on|across)|specialis|specializ|"
-               r"focus(?:ed|es)? on|domain is|operates? (?:in|within)|"
+               r"focus(?:ed|es)? on|domain\W{0,3}is|operates? (?:in|within)|"
                r"machine learning|web|backend|frontend|devops|mobile|tooling|"
                r"infrastructure|education|\bml\b|\bai\b"),
     "languages": r"python|javascript|typescript|java|go|rust|swift|jupyter|ruby|php|html",

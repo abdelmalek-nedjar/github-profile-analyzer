@@ -77,9 +77,11 @@ Cover, in whatever order reads best:
   total bytes
 - frameworks and tools, which come from dependency files more than from
   language statistics
-- three or four notable projects, each with the reason it stands out. fewer
-  than three only when the profile genuinely has no third worth naming, and
-  name more when someone has built a great deal worth naming
+- three or four notable projects, each with the reason it stands out. start
+  from the pinned list -- pinning is the person's own statement about which of
+  their work matters most, so those are the first candidates. fewer than three
+  only when the profile genuinely has no third worth naming, and name more
+  when someone has built a great deal worth naming
 - how active they are, and the shape of that activity
 - whether they build alone or contribute to other people's repositories
 - how their focus has changed over time
@@ -111,6 +113,12 @@ Rules:
   person. Someone can pin anyone's repository. Check the owner before you
   call a pinned repository theirs, and if it is someone else's, say they
   pinned or contributed to it rather than that they built it.
+- You are not obliged to agree with the pinned list. If the evidence puts
+  something else ahead of one of their pinned repositories, name that instead
+  and say in a clause why the pinned one did not make the cut -- thinner than
+  the others, no readme to judge it by, overlaps work already covered. What is
+  not acceptable is dropping it in silence: they chose it deliberately, so the
+  reader is owed the reason it was passed over.
 - Do not infer employment, education, age or location beyond what the profile
   literally states.
 - Where the evidence is thin, say so plainly instead of padding.\
