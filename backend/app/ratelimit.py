@@ -40,9 +40,10 @@ def caller(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def check(request: Request, limit: int, now: float | None = None) -> None:
+def check(request: Request, limit: int, now: float | None = None) -> float | None:
+    # returns the stamp it recorded, so a read that fails can hand it back
     if limit <= 0:
-        return
+        return None
 
     now = time.monotonic() if now is None else now
     hits = _seen[caller(request)]
@@ -59,6 +60,25 @@ def check(request: Request, limit: int, now: float | None = None) -> None:
         )
 
     hits.append(now)
+    return now
+
+
+def refund(request: Request, stamp: float | None) -> None:
+    # a read that failed produced nothing, so it should not cost a slot. without
+    # this a flaky provider quietly eats the whole allowance -- and a provider
+    # being flaky is exactly when someone needs to try again.
+    #
+    # by stamp rather than by popping the newest: requests overlap, and the last
+    # entry may well belong to somebody else's read.
+    if stamp is None:
+        return
+    hits = _seen.get(caller(request))
+    if hits is None:
+        return
+    try:
+        hits.remove(stamp)
+    except ValueError:
+        pass  # already aged out of the window
 
 
 def reset() -> None:

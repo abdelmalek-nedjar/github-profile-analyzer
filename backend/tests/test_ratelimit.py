@@ -157,3 +157,44 @@ def test_an_unexpected_exception_still_uses_the_error_part(monkeypatch):
     ]
     assert "error" in kinds
     assert "data-failure" not in kinds
+
+
+# --- a failed read costs nothing ------------------------------------------
+
+
+@pytest.fixture
+def broken(monkeypatch):
+    async def exploding(username):
+        yield 'data: {"type": "start"}\n\n'
+        raise LLMError("gave up after 4 attempts")
+
+    monkeypatch.setattr(agent, "stream", exploding)
+    with TestClient(app) as started:
+        yield started
+
+
+def test_a_failed_stream_does_not_spend_the_allowance(broken):
+    # the provider being flaky is exactly when someone retries, so charging for
+    # a read that produced nothing empties the hour on failures alone
+    for _ in range(5):
+        assert post(broken).status_code == 200
+    assert "data-failure" in post(broken).text
+
+
+def test_a_failed_analysis_does_not_spend_the_allowance(client, monkeypatch):
+    async def exploding(username):
+        raise LLMError("gave up after 4 attempts")
+
+    monkeypatch.setattr(agent, "analyze", exploding)
+    for _ in range(5):
+        assert client.post("/analyze?mode=agent", json={"username": "octocat"},
+                           headers={"x-client-ip": "10.0.0.9"}).status_code == 502
+
+    # the allowance is untouched, so a working read still goes through
+    assert post(client, ip="10.0.0.9").status_code == 200
+
+
+def test_refunding_something_never_recorded_is_harmless(client):
+    request = type("R", (), {"headers": {"x-client-ip": "10.0.0.1"}, "client": None})()
+    ratelimit.refund(request, None)
+    ratelimit.refund(request, 12345.0)
