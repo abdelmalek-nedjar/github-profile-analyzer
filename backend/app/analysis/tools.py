@@ -134,6 +134,9 @@ def _plain(value: Any) -> Any:
     return value
 
 
+_UNREAD = "lookup failed"
+
+
 # the batch lookups leave out what they could not read. a model shown two
 # repositories of three takes the third as empty, so the gap is said outright --
 # and said first, because the end of a long result is what gets cut.
@@ -143,7 +146,26 @@ def _name_the_gaps(asked: list[str], found: dict[str, Any]) -> dict[str, Any]:
         return found
     if not found:
         raise GitHubError(f"could not read {', '.join(unread)}")
-    return {"lookup failed": unread} | found
+    return {_UNREAD: unread} | found
+
+
+def _render_languages(found: dict[str, Any]) -> str:
+    unread = found.pop(_UNREAD, [])
+    text = prompts.render_languages(found)
+    return f"{_UNREAD}: {', '.join(unread)}\n{text}" if unread else text
+
+
+# results that can run long are written as text. field names are most of their
+# json, and at that length the cap in execute dropped the end without saying what
+# was in it -- 86 of one person's 100 repositories.
+_RENDERERS = {
+    "list_repos": lambda repos: prompts.render_repo_index(
+        repos, get_settings().repo_list_max_chars
+    ),
+    "get_repo_languages": _render_languages,
+    "get_recent_activity": prompts.render_activity,
+    "search_user_pull_requests": prompts.render_pull_requests,
+}
 
 
 def failed(result: str) -> bool:
@@ -173,13 +195,8 @@ async def execute(name: str, arguments: str) -> str:
         log.warning("tool %s failed: %s", name, error)
         return json.dumps({"error": f"{type(error).__name__}: {error}"})
 
-    if name == "list_repos":
-        # not json: field names are most of its length, and the cap below then
-        # kept 14 repositories of a hundred
-        return prompts.render_repo_index(result, get_settings().repo_list_max_chars)
-    if name == "get_recent_activity":
-        # a hundred events are counts and a date range, not a hundred rows
-        return prompts.render_activity(result)
+    if name in _RENDERERS:
+        return _RENDERERS[name](result)
 
     text = json.dumps(_plain(result), ensure_ascii=False)
     limit = get_settings().tool_result_max_chars

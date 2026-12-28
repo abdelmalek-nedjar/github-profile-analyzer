@@ -210,6 +210,16 @@ def test_domain_is_satisfied_by_stating_one_not_by_naming_mine():
     assert checks.score(tooling, REPOS, {"min_citations": 2}).coverage["domain"]
 
 
+@pytest.mark.parametrize("said, covered", [
+    ("His activity is predominantly solitary.", True),
+    ("A consistent pattern of managing PRs every day.", True),
+    # the name of one of tiangolo's tools, which says nothing about working with others
+    ("He wrote `pr-push` to automate his releases.", False),
+])
+def test_collaboration_is_read_from_how_people_say_it(said, covered):
+    assert checks.score(said, REPOS, {}).coverage["collaboration"] is covered
+
+
 def test_missing_coverage_is_named_in_the_failure():
     r = checks.score("`fire-detection-model` and `ecg-arrhythmia`.", REPOS, {})
     missing = next(f for f in r.failures if f.startswith("not covered"))

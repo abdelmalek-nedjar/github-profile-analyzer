@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.github.models import ActivityEvent, PinnedRepo, Repo, UserProfile
+from app.github.models import (
+    ActivityEvent,
+    PinnedRepo,
+    PullRequestSummary,
+    Repo,
+    UserProfile,
+)
 
 SELECT_SYSTEM = """\
 You are triaging a GitHub profile before a deeper analysis.
@@ -257,6 +263,21 @@ def render_activity(events: list[ActivityEvent]) -> str:
         f"{summary}\n"
         f"repositories touched: {', '.join(repos[:12])}{more}"
     )
+
+
+def render_pull_requests(pulls: list[PullRequestSummary]) -> str:
+    if not pulls:
+        return "(no public pull requests found)"
+    rows = [
+        " | ".join([
+            pull.repo,
+            "merged" if pull.merged else pull.state,
+            _date(pull.created_at),
+            pull.title if len(pull.title) <= 100 else pull.title[:99] + "…",
+        ])
+        for pull in pulls
+    ]
+    return "\n".join([f"the {len(pulls)} most recently updated pull requests", *rows])
 
 
 def render_languages(languages: dict[str, dict[str, int]]) -> str:

@@ -6,7 +6,7 @@ import pytest
 
 from app.analysis import tools
 from app.github.client import RateLimited, UserNotFound
-from app.github.models import ActivityEvent
+from app.github.models import ActivityEvent, PullRequestSummary
 from tests.test_prompts import PROFILE, REPO
 
 
@@ -53,8 +53,8 @@ async def test_pydantic_results_become_json(monkeypatch):
 
 
 async def test_lists_of_models_become_json(monkeypatch):
-    monkeypatch.setitem(tools.DISPATCH, "search_user_pull_requests", _returning([REPO, REPO]))
-    out = json.loads(await tools.execute("search_user_pull_requests", '{"username": "u"}'))
+    monkeypatch.setitem(tools.DISPATCH, "get_pinned_repos", _returning([REPO, REPO]))
+    out = json.loads(await tools.execute("get_pinned_repos", '{"username": "u"}'))
     assert len(out) == 2
     assert out[0]["full_name"] == "sindresorhus/ky"
 
@@ -86,6 +86,37 @@ async def test_recent_activity_covers_every_event(monkeypatch):
     assert "100 events from 2026-05-01 to 2026-08-25" in out
 
 
+async def test_every_pull_request_reaches_the_model(monkeypatch):
+    found = [
+        PullRequestSummary(
+            title=f"Fix number {i:02} in a title of an ordinary sort of length",
+            repo="an-organisation/a-repository-name", state="closed", merged=True,
+            created_at="2026-01-01T00:00:00Z",
+            html_url=f"https://github.com/an-organisation/a-repository-name/pull/{i}",
+        )
+        for i in range(30)
+    ]
+    monkeypatch.setitem(tools.DISPATCH, "search_user_pull_requests", _returning(found))
+    out = await tools.execute("search_user_pull_requests", '{"username": "u"}')
+    assert [i for i in range(30) if f"Fix number {i:02}" not in out] == []
+
+
+async def test_languages_reach_the_model_for_a_hundred_repositories(monkeypatch):
+    names = [f"someone/repository-number-{i:03}" for i in range(100)]
+    found = {n: {"TypeScript": 120_000, "JavaScript": 9_000, "HTML": 100} for n in names}
+    monkeypatch.setitem(tools.DISPATCH, "get_repo_languages", _returning(found))
+    out = await tools.execute("get_repo_languages", json.dumps({"full_names": names}))
+    assert [n for n in names if f"{n}: TypeScript" not in out] == []
+
+
+async def test_languages_still_name_a_repository_that_failed(monkeypatch):
+    monkeypatch.setitem(tools.DISPATCH, "get_repo_languages",
+                        _returning({"u/a": {"Python": 5_000}}))
+    out = await tools.execute("get_repo_languages", '{"full_names": ["u/a", "u/b"]}')
+    assert out.startswith("lookup failed: u/b\n")
+    assert "u/a: Python" in out
+
+
 async def test_a_partly_failed_lookup_names_what_is_missing(monkeypatch):
     # shown one repository of two, a model reads the other as having nothing
     monkeypatch.setitem(tools.DISPATCH, "get_dependency_files",
@@ -103,10 +134,10 @@ async def test_a_wholly_failed_lookup_is_an_error(monkeypatch):
 
 
 async def test_plain_dicts_pass_through(monkeypatch):
-    monkeypatch.setitem(tools.DISPATCH, "get_repo_languages",
-                        _returning({"u/a": {"Python": 1}}))
-    out = json.loads(await tools.execute("get_repo_languages", '{"full_names": ["u/a"]}'))
-    assert out == {"u/a": {"Python": 1}}
+    monkeypatch.setitem(tools.DISPATCH, "get_dependency_files",
+                        _returning({"u/a": {"go.mod": "x"}}))
+    out = json.loads(await tools.execute("get_dependency_files", '{"full_names": ["u/a"]}'))
+    assert out == {"u/a": {"go.mod": "x"}}
 
 
 async def test_none_result_is_json_null(monkeypatch):

@@ -3,7 +3,13 @@
 from datetime import datetime
 
 from app.analysis import prompts
-from app.github.models import ActivityEvent, PinnedRepo, Repo, UserProfile
+from app.github.models import (
+    ActivityEvent,
+    PinnedRepo,
+    PullRequestSummary,
+    Repo,
+    UserProfile,
+)
 
 
 def utc(text):
@@ -126,6 +132,28 @@ def test_activity_names_the_busiest_repositories_and_counts_the_rest():
     out = prompts.render_activity(events)
     assert "repositories touched: u/zebra, " in out
     assert out.endswith("and 3 more")
+
+
+def test_pull_requests_say_where_they_went_and_how_they_ended():
+    def pull(title, state, merged):
+        return PullRequestSummary(
+            title=title, repo="pallets/flask", state=state, merged=merged,
+            created_at="2026-01-02T00:00:00Z", html_url="https://x",
+        )
+
+    out = prompts.render_pull_requests([
+        pull("Fix retries", "closed", True),
+        pull("Try a thing", "closed", False),
+        pull("z" * 200, "open", False),
+    ])
+    assert "pallets/flask | merged | 2026-01-02 | Fix retries" in out
+    assert "pallets/flask | closed | 2026-01-02 | Try a thing" in out
+    assert "| open |" in out
+    assert "z" * 101 not in out  # one long title must not crowd out the rest
+
+
+def test_no_pull_requests_is_said_rather_than_left_blank():
+    assert prompts.render_pull_requests([]) == "(no public pull requests found)"
 
 
 def test_languages_rank_by_total_bytes_across_repos():
