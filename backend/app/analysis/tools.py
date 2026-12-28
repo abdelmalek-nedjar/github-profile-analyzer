@@ -145,6 +145,12 @@ def _name_the_gaps(asked: list[str], found: dict[str, Any]) -> dict[str, Any]:
     return {"lookup failed": unread} | found
 
 
+def failed(result: str) -> bool:
+    # every failure below is this one shape. a readme quoting the same text is a
+    # json string, so it opens with a quote mark instead.
+    return result.startswith('{"error": ')
+
+
 async def execute(name: str, arguments: str) -> str:
     # anything that goes wrong becomes a result the model can read and react to,
     # never an exception -- a dead tool call should not end the analysis

@@ -227,7 +227,10 @@ async def stream(username: str) -> AsyncIterator[str]:
         for call, result in zip(completion.tool_calls, results, strict=True):
             steps.append(Step(turn, call.name, call.arguments, result))
             messages.append(_tool_message(call, result))
-            yield sse.tool_result(call.id, result)
+            if tools.failed(result):
+                yield sse.tool_error(call.id, result)
+            else:
+                yield sse.tool_result(call.id, result)
     else:
         log.warning("agent hit the %d turn cap for %s", settings.agent_max_turns, username)
 

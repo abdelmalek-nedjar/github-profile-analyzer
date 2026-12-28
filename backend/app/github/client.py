@@ -49,6 +49,12 @@ class UserNotFound(GitHubError):
     pass
 
 
+# the account exists but belongs to an organisation. a kind of not found because
+# there really is no user by that name, so the json endpoint answers 404 as well.
+class NotAPerson(UserNotFound):
+    pass
+
+
 # the token's rate limit is exhausted
 class RateLimited(GitHubError):
     pass
@@ -85,19 +91,30 @@ async def aclose() -> None:
 def _raise_for_status(response: httpx.Response, context: str) -> None:
     if response.status_code == 404:
         raise UserNotFound(f"Not found: {context}")
-    if (
-        response.status_code in (403, 429)
-        and response.headers.get("x-ratelimit-remaining") == "0"
-    ):
+    # the secondary limit is a 403 with retry-after, and it arrives while the
+    # hourly counter still has allowance left
+    spent = response.headers.get("x-ratelimit-remaining") == "0"
+    wait = response.headers.get("retry-after")
+    if response.status_code == 429 or (response.status_code == 403 and (spent or wait)):
         reset = response.headers.get("x-ratelimit-reset", "unknown")
-        raise RateLimited(f"GitHub rate limit exhausted (resets at epoch {reset})")
-    response.raise_for_status()
+        when = f"retry after {wait}s" if wait else f"resets at epoch {reset}"
+        raise RateLimited(f"GitHub rate limit reached ({when})")
+    if not response.is_success:
+        raise GitHubError(f"GitHub answered {response.status_code} for {context}")
+
+
+async def _request(method: str, url: str, **kwargs: Any) -> httpx.Response:
+    async with _in_flight:
+        try:
+            return await _get_client().request(method, url, **kwargs)
+        except httpx.HTTPError as error:
+            # a timeout or a refused connection, so there is no status to inspect
+            raise GitHubError(f"no answer from GitHub ({type(error).__name__})") from error
 
 
 @cached
 async def _get_json(path: str, params: dict[str, Any] | None = None) -> Any:
-    async with _in_flight:
-        response = await _get_client().get(path, params=params)
+    response = await _request("GET", path, params=params)
     _raise_for_status(response, path)
     return response.json()
 
@@ -105,8 +122,7 @@ async def _get_json(path: str, params: dict[str, Any] | None = None) -> Any:
 @cached
 async def _get_json_or_none(path: str, params: dict[str, Any] | None = None) -> Any:
     # for paths where a 404 is a normal answer, so the none gets cached too
-    async with _in_flight:
-        response = await _get_client().get(path, params=params)
+    response = await _request("GET", path, params=params)
     if response.status_code == 404:
         return None
     _raise_for_status(response, path)
@@ -115,12 +131,11 @@ async def _get_json_or_none(path: str, params: dict[str, Any] | None = None) -> 
 
 @cached
 async def _graphql(query: str, variables: dict[str, Any]) -> Any:
-    settings = get_settings()
-    async with _in_flight:
-        response = await _get_client().post(
-            settings.github_graphql_url,
-            json={"query": query, "variables": variables},
-        )
+    response = await _request(
+        "POST",
+        get_settings().github_graphql_url,
+        json={"query": query, "variables": variables},
+    )
     _raise_for_status(response, "graphql")
     body = response.json()
 
@@ -151,6 +166,8 @@ def _truncate(text: str, limit: int) -> str:
 
 async def get_user_profile(username: str) -> UserProfile:
     data = await _get_json(f"/users/{username}")
+    if data.get("type") == "Organization":
+        raise NotAPerson(f"{username} is an organisation")
     return UserProfile.model_validate(data)
 
 

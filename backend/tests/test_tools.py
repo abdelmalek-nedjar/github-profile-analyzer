@@ -131,6 +131,13 @@ async def test_rate_limit_becomes_a_result_too(monkeypatch):
     assert "RateLimited" in out["error"]
 
 
+async def test_a_failed_result_can_be_told_from_a_readme_that_mentions_one(monkeypatch):
+    monkeypatch.setitem(tools.DISPATCH, "get_readme", _raising(RateLimited("exhausted")))
+    assert tools.failed(await tools.execute("get_readme", '{"full_name": "u/a"}'))
+    monkeypatch.setitem(tools.DISPATCH, "get_readme", _returning('{"error": "an example"}'))
+    assert not tools.failed(await tools.execute("get_readme", '{"full_name": "u/a"}'))
+
+
 async def test_empty_arguments_are_treated_as_no_arguments(monkeypatch):
     async def strict(username):
         return PROFILE

@@ -13,9 +13,15 @@ const COPY: Record<string, Copy> = {
     body: "GitHub has no user by that name. Check the spelling, or the account may have been deleted.",
     retry: false,
   },
+  organisation: {
+    heading: "That is an organisation",
+    body: "RepoLens reads one person's work. Try somebody who contributes there.",
+    retry: false,
+  },
   "github-rate-limited": {
+    // two limits arrive here, one hourly and one of about a minute
     heading: "GitHub is rate-limiting this read",
-    body: "The hourly allowance is spent. It resets within the hour.",
+    body: "It limits how often this page can ask. The limit lifts within the hour.",
     retry: true,
   },
   "quota-exhausted": {
@@ -24,7 +30,8 @@ const COPY: Record<string, Copy> = {
     retry: false,
   },
   "github-unavailable": {
-    heading: "GitHub did not answer",
+    // not "did not answer": a rejected token is an answer
+    heading: "GitHub could not be read",
     body: "The read stopped before the evidence was complete.",
     retry: true,
   },

@@ -7,7 +7,7 @@ import pytest
 
 from app.config import Settings
 from app.github import client
-from app.github.client import GitHubError, RateLimited, UserNotFound
+from app.github.client import GitHubError, NotAPerson, RateLimited, UserNotFound
 
 
 @pytest.fixture(autouse=True)
@@ -51,10 +51,40 @@ def test_429_with_remaining_zero_becomes_rate_limited():
         client._raise_for_status(response(429, {"x-ratelimit-remaining": "0"}), "/x")
 
 
-def test_403_that_is_not_a_rate_limit_stays_an_http_error():
-    # forbidden for some other reason must not masquerade as a rate limit
-    with pytest.raises(httpx.HTTPStatusError):
+def test_403_that_is_not_a_rate_limit_does_not_claim_to_be_one():
+    with pytest.raises(GitHubError) as caught:
         client._raise_for_status(response(403, {"x-ratelimit-remaining": "42"}), "/x")
+    assert not isinstance(caught.value, RateLimited)
+
+
+def test_a_secondary_limit_is_a_rate_limit_too():
+    # github sends this one with allowance still left on the hourly counter
+    with pytest.raises(RateLimited):
+        client._raise_for_status(
+            response(403, {"retry-after": "60", "x-ratelimit-remaining": "42"}), "/x"
+        )
+
+
+@pytest.mark.parametrize("status", [401, 500, 502])
+def test_any_other_refusal_is_a_github_error(status):
+    # httpx's own error is not one of ours, so it used to reach the page raw
+    with pytest.raises(GitHubError, match=str(status)):
+        client._raise_for_status(response(status), "/x")
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), httpx.ConnectError("refused")])
+async def test_no_answer_at_all_is_a_github_error(monkeypatch, error):
+    def handler(request):
+        raise error
+
+    fake = httpx.AsyncClient(base_url="https://x", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(client, "_get_client", lambda: fake)
+    with pytest.raises(GitHubError, match=type(error).__name__):
+        await client._get_json.__wrapped__("/x")
+    with pytest.raises(GitHubError):
+        await client._get_json_or_none.__wrapped__("/x")
+    with pytest.raises(GitHubError):
+        await client._graphql.__wrapped__("query", {})
 
 
 def test_200_raises_nothing():
@@ -130,6 +160,14 @@ async def test_get_user_profile_parses(monkeypatch):
     assert profile.name is None
     assert profile.blog == ""
     assert profile.created_at.year == 2011
+
+
+async def test_an_organisation_is_not_reported_as_missing(monkeypatch):
+    # rest finds it, then the graphql user query says no such login
+    payload = {"login": "vercel", "type": "Organization"}
+    monkeypatch.setattr(client, "_get_json", _returning(payload))
+    with pytest.raises(NotAPerson, match="vercel"):
+        await client.get_user_profile("vercel")
 
 
 async def test_list_repos_parses_an_array(monkeypatch):
@@ -222,15 +260,15 @@ async def test_pinned_repos_handles_nobody_pinned(monkeypatch):
 
 async def test_graphql_not_found_error_becomes_user_not_found(monkeypatch):
     # graphql answers 200 even when the query failed, so the body is checked
-    async def fake_post(url, json):
+    def handler(request):
         return httpx.Response(
             200,
             json={"data": {"user": None},
                   "errors": [{"type": "NOT_FOUND", "message": "Could not resolve"}]},
-            request=httpx.Request("POST", url),
         )
 
-    monkeypatch.setattr(client, "_get_client", lambda: _FakePoster(fake_post))
+    fake = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(client, "_get_client", lambda: fake)
     with pytest.raises(UserNotFound, match="Could not resolve"):
         await client._graphql.__wrapped__("query", {"login": "ghost"})
 
@@ -329,8 +367,3 @@ def _returning(value):
         return value
 
     return fake
-
-
-class _FakePoster:
-    def __init__(self, post):
-        self.post = post

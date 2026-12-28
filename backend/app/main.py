@@ -17,7 +17,7 @@ from app.analysis import agent, pipeline
 from app.analysis.llm import LLMError, LLMRateLimited
 from app.config import get_settings
 from app.github import client
-from app.github.client import GitHubError, RateLimited, UserNotFound
+from app.github.client import GitHubError, NotAPerson, RateLimited, UserNotFound
 
 # uvicorn configures only its own loggers, so without this the token and cost
 # lines from llm.py never reach the console
@@ -128,9 +128,11 @@ async def analyze(
     )
 
 
-# subclasses first: UserNotFound and RateLimited are GitHubErrors, and
-# LLMRateLimited is an LLMError, so the first match has to be the narrow one
+# subclasses first, so the first match is the narrow one: NotAPerson is a
+# UserNotFound, which like RateLimited is a GitHubError, and LLMRateLimited is an
+# LLMError
 _KINDS: tuple[tuple[type[Exception], str], ...] = (
+    (NotAPerson, "organisation"),
     (UserNotFound, "user-not-found"),
     (RateLimited, "github-rate-limited"),
     (LLMRateLimited, "quota-exhausted"),

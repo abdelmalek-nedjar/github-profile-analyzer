@@ -105,6 +105,7 @@ FRAMES = [
     sse.text_end(),
     sse.tool_call("c1", "list_repos", "{}"),
     sse.tool_result("c1", "[]"),
+    sse.tool_error("c1", "GitHubError: 502"),
     sse.finish(prompt_tokens=1, cost_usd=0.001, tools_called=["list_repos"]),
     sse.error("boom"),
 ]
@@ -123,6 +124,7 @@ def test_part_types():
     assert parse(sse.text_end())["type"] == "text-end"
     assert parse(sse.tool_call("c", "n", "{}"))["type"] == "tool-input-available"
     assert parse(sse.tool_result("c", "r"))["type"] == "tool-output-available"
+    assert parse(sse.tool_error("c", "r"))["type"] == "tool-output-error"
     assert parse(sse.finish())["type"] == "finish"
     assert parse(sse.error("x"))["type"] == "error"
 
@@ -141,6 +143,9 @@ ALLOWED = {
     "tool-output-available": {"type", "toolCallId", "output", "preliminary",
                               "providerExecuted", "providerMetadata",
                               "toolMetadata", "dynamic"},
+    "tool-output-error": {"type", "toolCallId", "errorText",
+                          "providerExecuted", "providerMetadata",
+                          "toolMetadata", "dynamic"},
     "finish": {"type", "finishReason", "messageMetadata"},
     "error": {"type", "errorText"},
 }

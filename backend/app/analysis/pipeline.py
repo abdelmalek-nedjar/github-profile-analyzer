@@ -53,8 +53,10 @@ class Analysis:
 async def _fetch_fixed(
     username: str,
 ) -> tuple[UserProfile, list[Repo], list[PinnedRepo], list[ActivityEvent]]:
-    profile, repos, pinned, events = await asyncio.gather(
-        client.get_user_profile(username),
+    # first and alone: it is what tells a typo from an organisation, and in one
+    # gather the pinned query could fail sooner and blur the two
+    profile = await client.get_user_profile(username)
+    repos, pinned, events = await asyncio.gather(
         client.list_repos(username),
         client.get_pinned_repos(username),
         client.get_recent_activity(username),

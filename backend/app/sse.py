@@ -67,6 +67,14 @@ def tool_result(call_id: str, result: str) -> str:
     })
 
 
+def tool_error(call_id: str, message: str) -> str:
+    return pack({
+        "type": "tool-output-error",
+        "toolCallId": call_id,
+        "errorText": message,
+    })
+
+
 def finish(**totals: Any) -> str:
     return pack({"type": "finish", "messageMetadata": totals})
 
