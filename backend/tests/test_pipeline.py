@@ -60,6 +60,23 @@ def test_prose_instead_of_json_yields_nothing():
     assert "unparseable" in reason
 
 
+@pytest.mark.parametrize("text", [
+    '["u/a"]',
+    '{"repos": null}',
+    '{"repos": "u/a"}',
+    '{"repos": [{"name": "u/a"}]}',
+])
+def test_json_of_the_wrong_shape_yields_nothing(text):
+    # valid json, so the decode error that leads to the fallback never came
+    chosen, _ = pipeline._parse_selection(text, VALID)
+    assert chosen == []
+
+
+def test_a_null_reason_becomes_an_empty_one():
+    # the response model wants a string and answers 500 without one
+    assert pipeline._parse_selection('{"repos": ["u/a"], "reason": null}', VALID) == (["u/a"], "")
+
+
 def test_selection_is_capped_at_the_limit(monkeypatch):
     monkeypatch.setattr(pipeline.get_settings(), "select_limit", 2, raising=False)
     chosen, _ = pipeline._parse_selection(

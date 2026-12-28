@@ -157,9 +157,10 @@ async def _guarded(source, http: Request, stamp: float | None):
         log.exception("stream failed unexpectedly")
         ratelimit.refund(http, stamp)
         yield sse.error(f"{type(error).__name__}: {error}")
-    finally:
-        # here rather than in the modes, so it lands once on every path
-        yield sse.DONE
+    # here rather than in the modes, so it lands once on every path. not in a
+    # finally: that also runs when the visitor has left, and a generator being
+    # closed is not allowed to yield.
+    yield sse.DONE
 
 
 @app.post("/analyze/stream")

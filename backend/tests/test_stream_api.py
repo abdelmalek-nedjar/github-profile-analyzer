@@ -5,6 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from app import main
 from app.analysis import agent, llm, pipeline
 from app.github.client import GitHubError, NotAPerson, UserNotFound
 from app.main import app
@@ -202,6 +203,16 @@ def test_a_failed_lookup_is_marked_as_one(stream_client, monkeypatch):
     assert "tool-output-error" in kinds
     assert "tool-output-available" not in kinds
     assert kinds[-1] == "finish"  # a dead lookup still does not end the read
+
+
+async def test_a_visitor_leaving_closes_the_stream_quietly():
+    async def source():
+        yield "one"
+        yield "two"
+
+    stream = main._guarded(source(), None, None)
+    assert await anext(stream) == "one"
+    await stream.aclose()  # a yield on the way out raises RuntimeError here
 
 
 def test_pipeline_mode_streams_too(monkeypatch):
