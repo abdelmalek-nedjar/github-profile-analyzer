@@ -53,8 +53,10 @@ class Analysis:
 async def _fetch_fixed(
     username: str,
 ) -> tuple[UserProfile, list[Repo], list[PinnedRepo], list[ActivityEvent]]:
-    profile, repos, pinned, events = await asyncio.gather(
-        client.get_user_profile(username),
+    # first and alone: it is what tells a typo from an organisation, and in one
+    # gather the pinned query could fail sooner and blur the two
+    profile = await client.get_user_profile(username)
+    repos, pinned, events = await asyncio.gather(
         client.list_repos(username),
         client.get_pinned_repos(username),
         client.get_recent_activity(username),
@@ -69,11 +71,18 @@ def _parse_selection(text: str, valid: set[str]) -> tuple[list[str], str]:
         log.warning("selection call did not return json: %r", text[:200])
         return [], "unparseable selection response"
 
-    chosen = [name for name in payload.get("repos", []) if name in valid]
-    dropped = len(payload.get("repos", [])) - len(chosen)
+    # valid json is not yet the shape we asked for: a bare list, a null and a list
+    # of objects all parse
+    repos = payload.get("repos") if isinstance(payload, dict) else None
+    if not isinstance(repos, list):
+        log.warning("selection call returned the wrong shape: %r", text[:200])
+        return [], "unparseable selection response"
+
+    chosen = [name for name in repos if isinstance(name, str) and name in valid]
+    dropped = len(repos) - len(chosen)
     if dropped:
         log.warning("selection named %d repos that do not exist", dropped)
-    return chosen[: get_settings().select_limit], payload.get("reason", "")
+    return chosen[: get_settings().select_limit], str(payload.get("reason") or "")
 
 
 def _fallback_selection(repos: list[Repo], pinned: list[PinnedRepo]) -> list[str]:

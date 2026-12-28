@@ -56,6 +56,16 @@ export async function POST(request: Request) {
   );
 
   if (!upstream.ok || upstream.body === null) {
+    if (upstream.status === 422) {
+      // validation detail is a list of json objects, and the username is the only
+      // thing a person can have got wrong
+      return new Response(
+        "That is not a GitHub username. Use the name alone, without an @ or a link: " +
+          "letters, digits and hyphens, up to 39 characters.",
+        { status: 422, headers: { "content-type": "text/plain; charset=utf-8" } },
+      );
+    }
+
     // the sdk surfaces a failed response's body as the error message, so unwrap
     // fastapi's {"detail": ...} rather than showing json to a person
     const body = await upstream.text();

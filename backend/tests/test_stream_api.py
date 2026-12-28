@@ -5,8 +5,9 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from app import main
 from app.analysis import agent, llm, pipeline
-from app.github.client import UserNotFound
+from app.github.client import GitHubError, NotAPerson, UserNotFound
 from app.main import app
 
 
@@ -173,6 +174,45 @@ def test_a_failure_mid_stream_becomes_a_failure_part(monkeypatch):
     assert last["type"] == "data-failure"
     assert last["data"]["kind"] == "user-not-found"
     assert "ghost" in last["data"]["message"]
+
+
+@pytest.mark.parametrize("error, kind", [
+    (GitHubError("GitHub answered 502"), "github-unavailable"),
+    (NotAPerson("vercel is an organisation"), "organisation"),
+])
+def test_github_failures_are_named(monkeypatch, error, kind):
+    async def exploding(username):
+        yield 'data: {"type": "start"}\n\n'
+        raise error
+
+    monkeypatch.setattr(agent, "stream", exploding)
+    with TestClient(app) as client:
+        r = client.post("/analyze/stream?mode=agent", json={"username": "vercel"})
+    assert parts(r)[-1]["data"]["kind"] == kind
+
+
+def test_a_failed_lookup_is_marked_as_one(stream_client, monkeypatch):
+    # the page has a colour for this and was never told to use it
+    async def failing(name, arguments):
+        return json.dumps({"error": "GitHubError: GitHub answered 502"})
+
+    monkeypatch.setattr(agent.tools, "execute", failing)
+    found = parts(stream_client.post("/analyze/stream?mode=agent",
+                                     json={"username": "octocat"}))
+    kinds = [p["type"] for p in found]
+    assert "tool-output-error" in kinds
+    assert "tool-output-available" not in kinds
+    assert kinds[-1] == "finish"  # a dead lookup still does not end the read
+
+
+async def test_a_visitor_leaving_closes_the_stream_quietly():
+    async def source():
+        yield "one"
+        yield "two"
+
+    stream = main._guarded(source(), None, None)
+    assert await anext(stream) == "one"
+    await stream.aclose()  # a yield on the way out raises RuntimeError here
 
 
 def test_pipeline_mode_streams_too(monkeypatch):

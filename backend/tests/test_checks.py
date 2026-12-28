@@ -121,6 +121,17 @@ def test_a_bare_level_fails():
     assert "level stated without reasoning" in r.failures
 
 
+@pytest.mark.parametrize("said, reasoned", [
+    ("**Level: Staff.** His level is evidenced by the tools he maintains.", True),
+    ("I would classify him as **Principal**. This is based on the scale of his work.", True),
+    # what a project is built on is not why somebody holds a level
+    ("**Senior**. He wrote a parser based on Rust.", False),
+    ("**Senior**. This assessment is based on public repositories.", False),
+])
+def test_a_reason_is_read_from_how_it_is_said(said, reasoned):
+    assert checks.score(said, REPOS, {}).has_level_rationale is reasoned
+
+
 def test_reasoning_far_from_the_claim_does_not_count():
     far = "**Senior**.\n" + ("filler sentence. " * 120) + "because he is experienced."
     assert not checks.score(far, REPOS, {}).has_level_rationale
@@ -208,6 +219,16 @@ def test_domain_is_satisfied_by_stating_one_not_by_naming_mine():
         "Primary domain: developer tooling and CLI utilities.",
     )
     assert checks.score(tooling, REPOS, {"min_citations": 2}).coverage["domain"]
+
+
+@pytest.mark.parametrize("said, covered", [
+    ("His activity is predominantly solitary.", True),
+    ("A consistent pattern of managing PRs every day.", True),
+    # the name of one of tiangolo's tools, which says nothing about working with others
+    ("He wrote `pr-push` to automate his releases.", False),
+])
+def test_collaboration_is_read_from_how_people_say_it(said, covered):
+    assert checks.score(said, REPOS, {}).coverage["collaboration"] is covered
 
 
 def test_missing_coverage_is_named_in_the_failure():

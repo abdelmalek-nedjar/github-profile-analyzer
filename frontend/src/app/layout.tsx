@@ -31,12 +31,13 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body
-        className={`${spaceGrotesk.variable} ${sourceSerif.variable} ${jetbrainsMono.variable} antialiased`}
-      >
-        {children}
-      </body>
+    // the font variables sit on html because globals.css reads them from :root,
+    // and a variable is not visible above the element that sets it
+    <html
+      lang="en"
+      className={`${spaceGrotesk.variable} ${sourceSerif.variable} ${jetbrainsMono.variable}`}
+    >
+      <body className="antialiased">{children}</body>
     </html>
   );
 }

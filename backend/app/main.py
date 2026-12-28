@@ -17,7 +17,7 @@ from app.analysis import agent, pipeline
 from app.analysis.llm import LLMError, LLMRateLimited
 from app.config import get_settings
 from app.github import client
-from app.github.client import GitHubError, RateLimited, UserNotFound
+from app.github.client import GitHubError, NotAPerson, RateLimited, UserNotFound
 
 # uvicorn configures only its own loggers, so without this the token and cost
 # lines from llm.py never reach the console
@@ -128,9 +128,11 @@ async def analyze(
     )
 
 
-# subclasses first: UserNotFound and RateLimited are GitHubErrors, and
-# LLMRateLimited is an LLMError, so the first match has to be the narrow one
+# subclasses first, so the first match is the narrow one: NotAPerson is a
+# UserNotFound, which like RateLimited is a GitHubError, and LLMRateLimited is an
+# LLMError
 _KINDS: tuple[tuple[type[Exception], str], ...] = (
+    (NotAPerson, "organisation"),
     (UserNotFound, "user-not-found"),
     (RateLimited, "github-rate-limited"),
     (LLMRateLimited, "quota-exhausted"),
@@ -155,9 +157,10 @@ async def _guarded(source, http: Request, stamp: float | None):
         log.exception("stream failed unexpectedly")
         ratelimit.refund(http, stamp)
         yield sse.error(f"{type(error).__name__}: {error}")
-    finally:
-        # here rather than in the modes, so it lands once on every path
-        yield sse.DONE
+    # here rather than in the modes, so it lands once on every path. not in a
+    # finally: that also runs when the visitor has left, and a generator being
+    # closed is not allowed to yield.
+    yield sse.DONE
 
 
 @app.post("/analyze/stream")

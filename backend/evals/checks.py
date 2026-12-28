@@ -64,8 +64,10 @@ _LEVEL_DECLINED = re.compile(
     re.I,
 )
 _RATIONALE_CUES = re.compile(
-    r"\b(because|reasoning|evidence|support\w*|suggests?|indicates?|"
+    r"\b(because|reasoning|evidenced?|support\w*|suggests?|indicates?|"
     r"change my mind|demonstrat\w+|hallmark|shows?|since|"
+    # not "assessment is based on", which opens the public-data caveat instead
+    r"(?:this|level|judge?ment|classification) is based on|"
     r"does not represent|it is not)\b",
     re.I,
 )
@@ -113,7 +115,9 @@ _COVERAGE_PATTERNS = {
     "frameworks": r"framework|librar(y|ies)|stack|tooling|dependenc\w+|boilerplate",
     "projects": r"project|repositor\w+|notable|stands out|flagship|canonical",
     "activity": r"activ(e|ity)|cadence|bursts?|dormant|recent|pushe?s?|maintenance",
-    "collaboration": r"solo|alone|collaborat\w+|contribut\w+|pull request|team",
+    # PRs in the plural only: tiangolo has a tool called pr-push
+    "collaboration": (r"solo|solitary|alone|collaborat\w+|contribut\w+|"
+                      r"pull request|\bPRs\b|team"),
     "trajectory": r"over time|trajector\w+|early|later|evolv\w+|progress\w*|shift\w*|decade",
 }
 _COVERAGE = {name: re.compile(p, re.I) for name, p in _COVERAGE_PATTERNS.items()}

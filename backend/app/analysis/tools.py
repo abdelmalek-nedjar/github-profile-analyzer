@@ -12,8 +12,10 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from app.analysis import prompts
 from app.config import get_settings
 from app.github import client
+from app.github.client import GitHubError
 
 log = logging.getLogger(__name__)
 
@@ -67,8 +69,9 @@ SCHEMAS = [
     ),
     _tool(
         "get_dependency_files",
-        "package.json, requirements.txt, pyproject.toml, go.mod and Cargo.toml "
-        "for several repositories at once. This is where framework and tool "
+        "The libraries named in package.json, requirements.txt, pyproject.toml, "
+        "go.mod and Cargo.toml, for several repositories at once. This is where "
+        "framework and tool "
         "evidence actually lives; language statistics alone cannot tell you "
         "whether Python means Django or PyTorch.",
         _FULL_NAMES,
@@ -131,6 +134,46 @@ def _plain(value: Any) -> Any:
     return value
 
 
+_UNREAD = "lookup failed"
+
+
+# the batch lookups leave out what they could not read. a model shown two
+# repositories of three takes the third as empty, so the gap is said outright --
+# and said first, because the end of a long result is what gets cut.
+def _name_the_gaps(asked: list[str], found: dict[str, Any]) -> dict[str, Any]:
+    unread = [name for name in asked if name not in found]
+    if not unread:
+        return found
+    if not found:
+        raise GitHubError(f"could not read {', '.join(unread)}")
+    return {_UNREAD: unread} | found
+
+
+def _render_languages(found: dict[str, Any]) -> str:
+    unread = found.pop(_UNREAD, [])
+    text = prompts.render_languages(found)
+    return f"{_UNREAD}: {', '.join(unread)}\n{text}" if unread else text
+
+
+# results that can run long are written as text. field names are most of their
+# json, and at that length the cap in execute dropped the end without saying what
+# was in it -- 86 of one person's 100 repositories.
+_RENDERERS = {
+    "list_repos": lambda repos: prompts.render_repo_index(
+        repos, get_settings().repo_list_max_chars
+    ),
+    "get_repo_languages": _render_languages,
+    "get_recent_activity": prompts.render_activity,
+    "search_user_pull_requests": prompts.render_pull_requests,
+}
+
+
+def failed(result: str) -> bool:
+    # every failure below is this one shape. a readme quoting the same text is a
+    # json string, so it opens with a quote mark instead.
+    return result.startswith('{"error": ')
+
+
 async def execute(name: str, arguments: str) -> str:
     # anything that goes wrong becomes a result the model can read and react to,
     # never an exception -- a dead tool call should not end the analysis
@@ -144,11 +187,16 @@ async def execute(name: str, arguments: str) -> str:
 
     try:
         result = await DISPATCH[name](**parsed)
+        if "full_names" in parsed:
+            result = _name_the_gaps(parsed["full_names"], result)
     except TypeError as error:
         return json.dumps({"error": f"wrong arguments for {name}: {error}"})
     except Exception as error:
         log.warning("tool %s failed: %s", name, error)
         return json.dumps({"error": f"{type(error).__name__}: {error}"})
+
+    if name in _RENDERERS:
+        return _RENDERERS[name](result)
 
     text = json.dumps(_plain(result), ensure_ascii=False)
     limit = get_settings().tool_result_max_chars

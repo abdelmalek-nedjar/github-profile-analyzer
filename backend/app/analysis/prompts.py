@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.github.models import ActivityEvent, PinnedRepo, Repo, UserProfile
+from app.github.models import (
+    ActivityEvent,
+    PinnedRepo,
+    PullRequestSummary,
+    Repo,
+    UserProfile,
+)
 
 SELECT_SYSTEM = """\
 You are triaging a GitHub profile before a deeper analysis.
@@ -143,19 +149,27 @@ def render_profile(profile: UserProfile) -> str:
     return "\n".join(lines)
 
 
+def _repo_facts(repo: Repo) -> list[str]:
+    return [
+        repo.full_name,
+        repo.language or "-",
+        f"{repo.stargazers_count}*",
+        f"created {_date(repo.created_at)}",
+        f"pushed {_date(repo.pushed_at)}",
+    ]
+
+
+def _repo_flags(repo: Repo) -> str:
+    return " ".join(f for f, on in (("fork", repo.fork), ("archived", repo.archived)) if on)
+
+
 def render_repos(repos: list[Repo], limit: int) -> str:
     if not repos:
         return "(none)"
     rows = []
     for repo in repos[:limit]:
-        flags = " ".join(f for f, on in (("fork", repo.fork), ("archived", repo.archived)) if on)
-        parts = [
-            repo.full_name,
-            repo.language or "-",
-            f"{repo.stargazers_count}*",
-            f"created {_date(repo.created_at)}",
-            f"pushed {_date(repo.pushed_at)}",
-        ]
+        flags = _repo_flags(repo)
+        parts = _repo_facts(repo)
         if repo.topics:
             parts.append("topics: " + ", ".join(repo.topics[:6]))
         if flags:
@@ -167,6 +181,36 @@ def render_repos(repos: list[Repo], limit: int) -> str:
     if len(repos) > limit:
         rows.append(f"... and {len(repos) - limit} more")
     return "\n".join(rows)
+
+
+def render_repo_index(repos: list[Repo], budget: int) -> str:
+    # every repository gets its facts before any gets its description, so what a
+    # long list loses is prose rather than repositories
+    if not repos:
+        return "(none)"
+    rows = []
+    for repo in repos:
+        flags = _repo_flags(repo)
+        rows.append(" | ".join(_repo_facts(repo) + ([f"[{flags}]"] if flags else [])))
+
+    spare = budget - sum(len(row) + 1 for row in rows)
+    left_out = 0
+    for at, repo in enumerate(repos):
+        about = repo.description or ""
+        if repo.topics:
+            about += f" (topics: {', '.join(repo.topics[:6])})"
+        if not about:
+            continue
+        line = f"\n    {about.strip()}"
+        if len(line) > spare:
+            left_out += 1
+            continue
+        rows[at] += line
+        spare -= len(line)
+
+    if left_out:
+        rows.append(f"({left_out} descriptions left out to save room)")
+    return "\n".join([f"{len(repos)} repositories listed, newest push first", *rows])
 
 
 def render_pinned(pinned: list[PinnedRepo]) -> str:
@@ -208,12 +252,32 @@ def render_activity(events: list[ActivityEvent]) -> str:
         counts[event.type] = counts.get(event.type, 0) + 1
     dates = [e.created_at.date() for e in events]
     summary = ", ".join(f"{k} x{v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))
-    repos = sorted({e.repo_name for e in events})
+    touched: dict[str, int] = {}
+    for event in events:
+        touched[event.repo_name] = touched.get(event.repo_name, 0) + 1
+    # busiest first, so the ones left unnamed are the ones that matter least
+    repos = sorted(touched, key=lambda name: (-touched[name], name))
+    more = f" and {len(repos) - 12} more" if len(repos) > 12 else ""
     return (
         f"{len(events)} events from {min(dates)} to {max(dates)}\n"
         f"{summary}\n"
-        f"repositories touched: {', '.join(repos[:12])}"
+        f"repositories touched: {', '.join(repos[:12])}{more}"
     )
+
+
+def render_pull_requests(pulls: list[PullRequestSummary]) -> str:
+    if not pulls:
+        return "(no public pull requests found)"
+    rows = [
+        " | ".join([
+            pull.repo,
+            "merged" if pull.merged else pull.state,
+            _date(pull.created_at),
+            pull.title if len(pull.title) <= 100 else pull.title[:99] + "…",
+        ])
+        for pull in pulls
+    ]
+    return "\n".join([f"the {len(pulls)} most recently updated pull requests", *rows])
 
 
 def render_languages(languages: dict[str, dict[str, int]]) -> str:

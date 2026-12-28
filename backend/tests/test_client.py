@@ -1,13 +1,14 @@
 # response parsing and error translation, off fixed payloads -- no network
 
 import base64
+import json
 
 import httpx
 import pytest
 
 from app.config import Settings
 from app.github import client
-from app.github.client import GitHubError, RateLimited, UserNotFound
+from app.github.client import GitHubError, NotAPerson, RateLimited, UserNotFound
 
 
 @pytest.fixture(autouse=True)
@@ -51,10 +52,40 @@ def test_429_with_remaining_zero_becomes_rate_limited():
         client._raise_for_status(response(429, {"x-ratelimit-remaining": "0"}), "/x")
 
 
-def test_403_that_is_not_a_rate_limit_stays_an_http_error():
-    # forbidden for some other reason must not masquerade as a rate limit
-    with pytest.raises(httpx.HTTPStatusError):
+def test_403_that_is_not_a_rate_limit_does_not_claim_to_be_one():
+    with pytest.raises(GitHubError) as caught:
         client._raise_for_status(response(403, {"x-ratelimit-remaining": "42"}), "/x")
+    assert not isinstance(caught.value, RateLimited)
+
+
+def test_a_secondary_limit_is_a_rate_limit_too():
+    # github sends this one with allowance still left on the hourly counter
+    with pytest.raises(RateLimited):
+        client._raise_for_status(
+            response(403, {"retry-after": "60", "x-ratelimit-remaining": "42"}), "/x"
+        )
+
+
+@pytest.mark.parametrize("status", [401, 500, 502])
+def test_any_other_refusal_is_a_github_error(status):
+    # httpx's own error is not one of ours, so it used to reach the page raw
+    with pytest.raises(GitHubError, match=str(status)):
+        client._raise_for_status(response(status), "/x")
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), httpx.ConnectError("refused")])
+async def test_no_answer_at_all_is_a_github_error(monkeypatch, error):
+    def handler(request):
+        raise error
+
+    fake = httpx.AsyncClient(base_url="https://x", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(client, "_get_client", lambda: fake)
+    with pytest.raises(GitHubError, match=type(error).__name__):
+        await client._get_json.__wrapped__("/x")
+    with pytest.raises(GitHubError):
+        await client._get_json_or_none.__wrapped__("/x")
+    with pytest.raises(GitHubError):
+        await client._graphql.__wrapped__("query", {})
 
 
 def test_200_raises_nothing():
@@ -130,6 +161,14 @@ async def test_get_user_profile_parses(monkeypatch):
     assert profile.name is None
     assert profile.blog == ""
     assert profile.created_at.year == 2011
+
+
+async def test_an_organisation_is_not_reported_as_missing(monkeypatch):
+    # rest finds it, then the graphql user query says no such login
+    payload = {"login": "vercel", "type": "Organization"}
+    monkeypatch.setattr(client, "_get_json", _returning(payload))
+    with pytest.raises(NotAPerson, match="vercel"):
+        await client.get_user_profile("vercel")
 
 
 async def test_list_repos_parses_an_array(monkeypatch):
@@ -222,15 +261,15 @@ async def test_pinned_repos_handles_nobody_pinned(monkeypatch):
 
 async def test_graphql_not_found_error_becomes_user_not_found(monkeypatch):
     # graphql answers 200 even when the query failed, so the body is checked
-    async def fake_post(url, json):
+    def handler(request):
         return httpx.Response(
             200,
             json={"data": {"user": None},
                   "errors": [{"type": "NOT_FOUND", "message": "Could not resolve"}]},
-            request=httpx.Request("POST", url),
         )
 
-    monkeypatch.setattr(client, "_get_client", lambda: _FakePoster(fake_post))
+    fake = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(client, "_get_client", lambda: fake)
     with pytest.raises(UserNotFound, match="Could not resolve"):
         await client._graphql.__wrapped__("query", {"login": "ghost"})
 
@@ -261,14 +300,14 @@ async def test_languages_batch_reraises_rate_limited(monkeypatch):
 async def test_dependency_files_only_keeps_what_exists(monkeypatch):
     async def fake(path):
         if path.endswith("pyproject.toml"):
-            return b64("[project]\nname = 'x'")
+            return b64("[project]\ndependencies = ['httpx>=0.27']")
         return None  # the other four filenames 404
 
     monkeypatch.setattr(client, "_get_json_or_none", fake)
     out = await client.get_dependency_files(["u/a", "u/b"])
     assert set(out) == {"u/a", "u/b"}  # every repo gets an entry
     assert list(out["u/a"]) == ["pyproject.toml"]
-    assert "[project]" in out["u/a"]["pyproject.toml"]
+    assert out["u/a"]["pyproject.toml"] == "dependencies: httpx"
 
 
 async def test_dependency_files_reports_empty_repos_explicitly(monkeypatch):
@@ -277,7 +316,42 @@ async def test_dependency_files_reports_empty_repos_explicitly(monkeypatch):
     assert out == {"u/a": {}}  # "checked, found nothing", not silence
 
 
-async def test_dependency_files_are_truncated(monkeypatch):
+async def test_dependency_files_leave_out_a_repo_that_could_not_be_read(monkeypatch):
+    # an empty entry means "checked, found nothing", which a failed lookup is not
+    async def fake(path):
+        if path.startswith("/repos/u/down/"):
+            raise GitHubError("502")
+        return None
+
+    monkeypatch.setattr(client, "_get_json_or_none", fake)
+    assert await client.get_dependency_files(["u/a", "u/down"]) == {"u/a": {}}
+
+
+async def test_dependency_files_keep_what_was_read_beside_a_failure(monkeypatch):
+    async def fake(path):
+        if path.endswith("go.mod"):
+            raise GitHubError("502")
+        found = path.endswith("package.json")
+        return b64('{"dependencies": {"react": "18"}}') if found else None
+
+    monkeypatch.setattr(client, "_get_json_or_none", fake)
+    out = await client.get_dependency_files(["u/a"])
+    assert out == {"u/a": {"package.json": "dependencies: react"}}
+
+
+async def test_dependencies_are_read_before_anything_is_cut(monkeypatch):
+    # package.json keeps them near the end, which is the part a cut removes
+    text = json.dumps({"description": "x" * 9_000, "dependencies": {"react": "18"}})
+
+    async def fake(path):
+        return b64(text) if path.endswith("package.json") else None
+
+    monkeypatch.setattr(client, "_get_json_or_none", fake)
+    out = await client.get_dependency_files(["u/a"])
+    assert out["u/a"]["package.json"] == "dependencies: react"
+
+
+async def test_a_dependency_file_we_cannot_parse_is_shown_cut(monkeypatch):
     async def fake(path):
         return b64("x" * 99_999) if path.endswith("package.json") else None
 
@@ -307,8 +381,3 @@ def _returning(value):
         return value
 
     return fake
-
-
-class _FakePoster:
-    def __init__(self, post):
-        self.post = post

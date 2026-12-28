@@ -98,6 +98,9 @@ class Settings(BaseSettings):
     # really cost controls rather than safety rails
     agent_max_turns: int = 8
     tool_result_max_chars: int = 6_000
+    # the one result every other lookup depends on, so it gets more room. a
+    # hundred repositories take about 8,500 before any descriptions.
+    repo_list_max_chars: int = 10_000
 
     # wall clock, unlike the turn cap. a slow github makes eight turns take far
     # longer than eight fast ones, and the platform's deadline does not grow to

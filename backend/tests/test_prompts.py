@@ -3,7 +3,13 @@
 from datetime import datetime
 
 from app.analysis import prompts
-from app.github.models import ActivityEvent, PinnedRepo, Repo, UserProfile
+from app.github.models import (
+    ActivityEvent,
+    PinnedRepo,
+    PullRequestSummary,
+    Repo,
+    UserProfile,
+)
 
 
 def utc(text):
@@ -69,6 +75,25 @@ def test_repos_handles_null_pushed_at():
     assert "pushed -" in prompts.render_repos([never], limit=5)
 
 
+def test_the_repo_index_drops_descriptions_before_repositories():
+    repos = [REPO.model_copy(update={"full_name": f"u/{i}"}) for i in range(3)]
+    out = prompts.render_repo_index(repos, budget=250)
+    assert all(f"u/{i} |" in out for i in range(3))
+    assert out.count("http client") == 1
+    # a repository with its description cut must not read as one without any
+    assert "2 descriptions left out" in out
+
+
+def test_the_repo_index_keeps_every_description_that_fits():
+    forked = REPO.model_copy(update={"full_name": "u/f", "fork": True})
+    out = prompts.render_repo_index([REPO, forked], budget=5_000)
+    assert out.startswith("2 repositories listed")
+    assert out.count("http client") == 2
+    assert "topics: fetch, http" in out
+    assert "[fork]" in out
+    assert "left out" not in out
+
+
 def test_empty_sections_say_so_rather_than_going_blank():
     # a blank section reads to the model as missing data, not as absent data
     assert prompts.render_repos([], limit=5) == "(none)"
@@ -94,6 +119,41 @@ def test_activity_summarises_instead_of_listing():
     assert "3 events from 2026-08-01 to 2026-08-03" in out
     assert "PushEvent x2" in out
     assert "u/a, u/b" in out
+
+
+def test_activity_names_the_busiest_repositories_and_counts_the_rest():
+    names = [f"u/quiet-{i:02}" for i in range(14)] + ["u/zebra", "u/zebra"]
+    events = [
+        ActivityEvent.model_validate(
+            {"type": "PushEvent", "repo": {"name": n}, "created_at": "2026-08-01T00:00:00Z"}
+        )
+        for n in names
+    ]
+    out = prompts.render_activity(events)
+    assert "repositories touched: u/zebra, " in out
+    assert out.endswith("and 3 more")
+
+
+def test_pull_requests_say_where_they_went_and_how_they_ended():
+    def pull(title, state, merged):
+        return PullRequestSummary(
+            title=title, repo="pallets/flask", state=state, merged=merged,
+            created_at="2026-01-02T00:00:00Z", html_url="https://x",
+        )
+
+    out = prompts.render_pull_requests([
+        pull("Fix retries", "closed", True),
+        pull("Try a thing", "closed", False),
+        pull("z" * 200, "open", False),
+    ])
+    assert "pallets/flask | merged | 2026-01-02 | Fix retries" in out
+    assert "pallets/flask | closed | 2026-01-02 | Try a thing" in out
+    assert "| open |" in out
+    assert "z" * 101 not in out  # one long title must not crowd out the rest
+
+
+def test_no_pull_requests_is_said_rather_than_left_blank():
+    assert prompts.render_pull_requests([]) == "(no public pull requests found)"
 
 
 def test_languages_rank_by_total_bytes_across_repos():

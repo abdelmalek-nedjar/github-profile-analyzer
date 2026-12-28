@@ -1,9 +1,12 @@
 # selection parsing and the two-call chain, with github and the model stubbed
 
+import asyncio
+
 import pytest
 
 from app.analysis import pipeline
 from app.analysis.llm import Completion
+from app.github.client import NotAPerson, UserNotFound
 from tests.test_prompts import PROFILE, REPO
 
 VALID = {"u/a", "u/b", "u/c"}
@@ -55,6 +58,23 @@ def test_prose_instead_of_json_yields_nothing():
     chosen, reason = pipeline._parse_selection("Sure! Here are the repos:", VALID)
     assert chosen == []
     assert "unparseable" in reason
+
+
+@pytest.mark.parametrize("text", [
+    '["u/a"]',
+    '{"repos": null}',
+    '{"repos": "u/a"}',
+    '{"repos": [{"name": "u/a"}]}',
+])
+def test_json_of_the_wrong_shape_yields_nothing(text):
+    # valid json, so the decode error that leads to the fallback never came
+    chosen, _ = pipeline._parse_selection(text, VALID)
+    assert chosen == []
+
+
+def test_a_null_reason_becomes_an_empty_one():
+    # the response model wants a string and answers 500 without one
+    assert pipeline._parse_selection('{"repos": ["u/a"], "reason": null}', VALID) == (["u/a"], "")
 
 
 def test_selection_is_capped_at_the_limit(monkeypatch):
@@ -111,6 +131,23 @@ def stubbed(monkeypatch):
                         _returning({"u/r0": {"go.mod": "module x"}}))
     monkeypatch.setattr(pipeline.client, "get_readme", _returning("# readme"))
     return repos
+
+
+async def test_an_organisation_is_named_before_its_pins_are_asked_for(monkeypatch):
+    # asked together, whichever failed first decided what the person was told
+    async def organisation(username):
+        await asyncio.sleep(0.01)
+        raise NotAPerson("vercel is an organisation")
+
+    async def no_such_user(username):
+        raise UserNotFound("no such login")
+
+    monkeypatch.setattr(pipeline.client, "get_pinned_repos", no_such_user)
+    monkeypatch.setattr(pipeline.client, "list_repos", _returning([]))
+    monkeypatch.setattr(pipeline.client, "get_recent_activity", _returning([]))
+    monkeypatch.setattr(pipeline.client, "get_user_profile", organisation)
+    with pytest.raises(NotAPerson):
+        await pipeline._fetch_fixed("vercel")
 
 
 async def test_analyze_runs_both_calls_and_totals_them(stubbed, monkeypatch):
