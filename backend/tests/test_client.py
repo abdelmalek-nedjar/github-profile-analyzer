@@ -1,6 +1,7 @@
 # response parsing and error translation, off fixed payloads -- no network
 
 import base64
+import json
 
 import httpx
 import pytest
@@ -299,14 +300,14 @@ async def test_languages_batch_reraises_rate_limited(monkeypatch):
 async def test_dependency_files_only_keeps_what_exists(monkeypatch):
     async def fake(path):
         if path.endswith("pyproject.toml"):
-            return b64("[project]\nname = 'x'")
+            return b64("[project]\ndependencies = ['httpx>=0.27']")
         return None  # the other four filenames 404
 
     monkeypatch.setattr(client, "_get_json_or_none", fake)
     out = await client.get_dependency_files(["u/a", "u/b"])
     assert set(out) == {"u/a", "u/b"}  # every repo gets an entry
     assert list(out["u/a"]) == ["pyproject.toml"]
-    assert "[project]" in out["u/a"]["pyproject.toml"]
+    assert out["u/a"]["pyproject.toml"] == "dependencies: httpx"
 
 
 async def test_dependency_files_reports_empty_repos_explicitly(monkeypatch):
@@ -330,14 +331,27 @@ async def test_dependency_files_keep_what_was_read_beside_a_failure(monkeypatch)
     async def fake(path):
         if path.endswith("go.mod"):
             raise GitHubError("502")
-        return b64("{}") if path.endswith("package.json") else None
+        found = path.endswith("package.json")
+        return b64('{"dependencies": {"react": "18"}}') if found else None
 
     monkeypatch.setattr(client, "_get_json_or_none", fake)
     out = await client.get_dependency_files(["u/a"])
-    assert out == {"u/a": {"package.json": "{}"}}
+    assert out == {"u/a": {"package.json": "dependencies: react"}}
 
 
-async def test_dependency_files_are_truncated(monkeypatch):
+async def test_dependencies_are_read_before_anything_is_cut(monkeypatch):
+    # package.json keeps them near the end, which is the part a cut removes
+    text = json.dumps({"description": "x" * 9_000, "dependencies": {"react": "18"}})
+
+    async def fake(path):
+        return b64(text) if path.endswith("package.json") else None
+
+    monkeypatch.setattr(client, "_get_json_or_none", fake)
+    out = await client.get_dependency_files(["u/a"])
+    assert out["u/a"]["package.json"] == "dependencies: react"
+
+
+async def test_a_dependency_file_we_cannot_parse_is_shown_cut(monkeypatch):
     async def fake(path):
         return b64("x" * 99_999) if path.endswith("package.json") else None
 

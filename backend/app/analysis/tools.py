@@ -69,8 +69,9 @@ SCHEMAS = [
     ),
     _tool(
         "get_dependency_files",
-        "package.json, requirements.txt, pyproject.toml, go.mod and Cargo.toml "
-        "for several repositories at once. This is where framework and tool "
+        "The libraries named in package.json, requirements.txt, pyproject.toml, "
+        "go.mod and Cargo.toml, for several repositories at once. This is where "
+        "framework and tool "
         "evidence actually lives; language statistics alone cannot tell you "
         "whether Python means Django or PyTorch.",
         _FULL_NAMES,

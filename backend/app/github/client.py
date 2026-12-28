@@ -10,6 +10,7 @@ import httpx
 from pydantic import TypeAdapter
 
 from app.config import get_settings
+from app.github import dependencies
 from app.github.cache import cached
 from app.github.models import (
     ActivityEvent,
@@ -239,7 +240,9 @@ async def get_dependency_files(full_names: list[str]) -> dict[str, dict[str, str
             continue
         text = _decode_content(result)
         if text is not None:
-            found[repo][name] = _truncate(text, DEPENDENCY_MAX_CHARS)
+            # names first, then the cut: half a json file does not parse
+            body = dependencies.summarise(name, text) or text
+            found[repo][name] = _truncate(body, DEPENDENCY_MAX_CHARS)
     # so a repo we failed to read goes missing rather than claiming to be empty
     return {repo: files for repo, files in found.items() if files or repo not in unread}
 
