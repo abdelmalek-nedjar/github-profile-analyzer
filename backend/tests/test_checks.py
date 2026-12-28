@@ -121,6 +121,17 @@ def test_a_bare_level_fails():
     assert "level stated without reasoning" in r.failures
 
 
+@pytest.mark.parametrize("said, reasoned", [
+    ("**Level: Staff.** His level is evidenced by the tools he maintains.", True),
+    ("I would classify him as **Principal**. This is based on the scale of his work.", True),
+    # what a project is built on is not why somebody holds a level
+    ("**Senior**. He wrote a parser based on Rust.", False),
+    ("**Senior**. This assessment is based on public repositories.", False),
+])
+def test_a_reason_is_read_from_how_it_is_said(said, reasoned):
+    assert checks.score(said, REPOS, {}).has_level_rationale is reasoned
+
+
 def test_reasoning_far_from_the_claim_does_not_count():
     far = "**Senior**.\n" + ("filler sentence. " * 120) + "because he is experienced."
     assert not checks.score(far, REPOS, {}).has_level_rationale

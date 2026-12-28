@@ -64,8 +64,10 @@ _LEVEL_DECLINED = re.compile(
     re.I,
 )
 _RATIONALE_CUES = re.compile(
-    r"\b(because|reasoning|evidence|support\w*|suggests?|indicates?|"
+    r"\b(because|reasoning|evidenced?|support\w*|suggests?|indicates?|"
     r"change my mind|demonstrat\w+|hallmark|shows?|since|"
+    # not "assessment is based on", which opens the public-data caveat instead
+    r"(?:this|level|judge?ment|classification) is based on|"
     r"does not represent|it is not)\b",
     re.I,
 )
