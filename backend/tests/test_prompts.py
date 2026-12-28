@@ -69,6 +69,25 @@ def test_repos_handles_null_pushed_at():
     assert "pushed -" in prompts.render_repos([never], limit=5)
 
 
+def test_the_repo_index_drops_descriptions_before_repositories():
+    repos = [REPO.model_copy(update={"full_name": f"u/{i}"}) for i in range(3)]
+    out = prompts.render_repo_index(repos, budget=250)
+    assert all(f"u/{i} |" in out for i in range(3))
+    assert out.count("http client") == 1
+    # a repository with its description cut must not read as one without any
+    assert "2 descriptions left out" in out
+
+
+def test_the_repo_index_keeps_every_description_that_fits():
+    forked = REPO.model_copy(update={"full_name": "u/f", "fork": True})
+    out = prompts.render_repo_index([REPO, forked], budget=5_000)
+    assert out.startswith("2 repositories listed")
+    assert out.count("http client") == 2
+    assert "topics: fetch, http" in out
+    assert "[fork]" in out
+    assert "left out" not in out
+
+
 def test_empty_sections_say_so_rather_than_going_blank():
     # a blank section reads to the model as missing data, not as absent data
     assert prompts.render_repos([], limit=5) == "(none)"

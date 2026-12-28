@@ -12,8 +12,10 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from app.analysis import prompts
 from app.config import get_settings
 from app.github import client
+from app.github.client import GitHubError
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +133,18 @@ def _plain(value: Any) -> Any:
     return value
 
 
+# the batch lookups leave out what they could not read. a model shown two
+# repositories of three takes the third as empty, so the gap is said outright --
+# and said first, because the end of a long result is what gets cut.
+def _name_the_gaps(asked: list[str], found: dict[str, Any]) -> dict[str, Any]:
+    unread = [name for name in asked if name not in found]
+    if not unread:
+        return found
+    if not found:
+        raise GitHubError(f"could not read {', '.join(unread)}")
+    return {"lookup failed": unread} | found
+
+
 async def execute(name: str, arguments: str) -> str:
     # anything that goes wrong becomes a result the model can read and react to,
     # never an exception -- a dead tool call should not end the analysis
@@ -144,11 +158,18 @@ async def execute(name: str, arguments: str) -> str:
 
     try:
         result = await DISPATCH[name](**parsed)
+        if "full_names" in parsed:
+            result = _name_the_gaps(parsed["full_names"], result)
     except TypeError as error:
         return json.dumps({"error": f"wrong arguments for {name}: {error}"})
     except Exception as error:
         log.warning("tool %s failed: %s", name, error)
         return json.dumps({"error": f"{type(error).__name__}: {error}"})
+
+    if name == "list_repos":
+        # not json: field names are most of its length, and the cap below then
+        # kept 14 repositories of a hundred
+        return prompts.render_repo_index(result, get_settings().repo_list_max_chars)
 
     text = json.dumps(_plain(result), ensure_ascii=False)
     limit = get_settings().tool_result_max_chars

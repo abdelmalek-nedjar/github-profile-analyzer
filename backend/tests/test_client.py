@@ -277,6 +277,28 @@ async def test_dependency_files_reports_empty_repos_explicitly(monkeypatch):
     assert out == {"u/a": {}}  # "checked, found nothing", not silence
 
 
+async def test_dependency_files_leave_out_a_repo_that_could_not_be_read(monkeypatch):
+    # an empty entry means "checked, found nothing", which a failed lookup is not
+    async def fake(path):
+        if path.startswith("/repos/u/down/"):
+            raise GitHubError("502")
+        return None
+
+    monkeypatch.setattr(client, "_get_json_or_none", fake)
+    assert await client.get_dependency_files(["u/a", "u/down"]) == {"u/a": {}}
+
+
+async def test_dependency_files_keep_what_was_read_beside_a_failure(monkeypatch):
+    async def fake(path):
+        if path.endswith("go.mod"):
+            raise GitHubError("502")
+        return b64("{}") if path.endswith("package.json") else None
+
+    monkeypatch.setattr(client, "_get_json_or_none", fake)
+    out = await client.get_dependency_files(["u/a"])
+    assert out == {"u/a": {"package.json": "{}"}}
+
+
 async def test_dependency_files_are_truncated(monkeypatch):
     async def fake(path):
         return b64("x" * 99_999) if path.endswith("package.json") else None

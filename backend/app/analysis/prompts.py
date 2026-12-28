@@ -143,19 +143,27 @@ def render_profile(profile: UserProfile) -> str:
     return "\n".join(lines)
 
 
+def _repo_facts(repo: Repo) -> list[str]:
+    return [
+        repo.full_name,
+        repo.language or "-",
+        f"{repo.stargazers_count}*",
+        f"created {_date(repo.created_at)}",
+        f"pushed {_date(repo.pushed_at)}",
+    ]
+
+
+def _repo_flags(repo: Repo) -> str:
+    return " ".join(f for f, on in (("fork", repo.fork), ("archived", repo.archived)) if on)
+
+
 def render_repos(repos: list[Repo], limit: int) -> str:
     if not repos:
         return "(none)"
     rows = []
     for repo in repos[:limit]:
-        flags = " ".join(f for f, on in (("fork", repo.fork), ("archived", repo.archived)) if on)
-        parts = [
-            repo.full_name,
-            repo.language or "-",
-            f"{repo.stargazers_count}*",
-            f"created {_date(repo.created_at)}",
-            f"pushed {_date(repo.pushed_at)}",
-        ]
+        flags = _repo_flags(repo)
+        parts = _repo_facts(repo)
         if repo.topics:
             parts.append("topics: " + ", ".join(repo.topics[:6]))
         if flags:
@@ -167,6 +175,36 @@ def render_repos(repos: list[Repo], limit: int) -> str:
     if len(repos) > limit:
         rows.append(f"... and {len(repos) - limit} more")
     return "\n".join(rows)
+
+
+def render_repo_index(repos: list[Repo], budget: int) -> str:
+    # every repository gets its facts before any gets its description, so what a
+    # long list loses is prose rather than repositories
+    if not repos:
+        return "(none)"
+    rows = []
+    for repo in repos:
+        flags = _repo_flags(repo)
+        rows.append(" | ".join(_repo_facts(repo) + ([f"[{flags}]"] if flags else [])))
+
+    spare = budget - sum(len(row) + 1 for row in rows)
+    left_out = 0
+    for at, repo in enumerate(repos):
+        about = repo.description or ""
+        if repo.topics:
+            about += f" (topics: {', '.join(repo.topics[:6])})"
+        if not about:
+            continue
+        line = f"\n    {about.strip()}"
+        if len(line) > spare:
+            left_out += 1
+            continue
+        rows[at] += line
+        spare -= len(line)
+
+    if left_out:
+        rows.append(f"({left_out} descriptions left out to save room)")
+    return "\n".join([f"{len(repos)} repositories listed, newest push first", *rows])
 
 
 def render_pinned(pinned: list[PinnedRepo]) -> str:

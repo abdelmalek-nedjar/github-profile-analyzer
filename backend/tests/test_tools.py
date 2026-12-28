@@ -52,10 +52,38 @@ async def test_pydantic_results_become_json(monkeypatch):
 
 
 async def test_lists_of_models_become_json(monkeypatch):
-    monkeypatch.setitem(tools.DISPATCH, "list_repos", _returning([REPO, REPO]))
-    out = json.loads(await tools.execute("list_repos", '{"username": "u"}'))
+    monkeypatch.setitem(tools.DISPATCH, "get_recent_activity", _returning([REPO, REPO]))
+    out = json.loads(await tools.execute("get_recent_activity", '{"username": "u"}'))
     assert len(out) == 2
     assert out[0]["full_name"] == "sindresorhus/ky"
+
+
+async def test_every_repository_reaches_the_model(monkeypatch):
+    # as json the cap kept 14 of sindresorhus's 100, and the list is newest push
+    # first, so what vanished was the older work trajectory is read from
+    repos = [
+        REPO.model_copy(update={"full_name": f"u/repo-{i:03}", "description": "x" * 120})
+        for i in range(100)
+    ]
+    monkeypatch.setitem(tools.DISPATCH, "list_repos", _returning(repos))
+    out = await tools.execute("list_repos", '{"username": "u"}')
+    assert [r.full_name for r in repos if r.full_name not in out] == []
+
+
+async def test_a_partly_failed_lookup_names_what_is_missing(monkeypatch):
+    # shown one repository of two, a model reads the other as having nothing
+    monkeypatch.setitem(tools.DISPATCH, "get_dependency_files",
+                        _returning({"u/a": {"go.mod": "module a"}}))
+    out = json.loads(await tools.execute("get_dependency_files",
+                                         '{"full_names": ["u/a", "u/b"]}'))
+    assert out["lookup failed"] == ["u/b"]
+    assert out["u/a"] == {"go.mod": "module a"}
+
+
+async def test_a_wholly_failed_lookup_is_an_error(monkeypatch):
+    monkeypatch.setitem(tools.DISPATCH, "get_repo_languages", _returning({}))
+    out = json.loads(await tools.execute("get_repo_languages", '{"full_names": ["u/a"]}'))
+    assert "u/a" in out["error"]
 
 
 async def test_plain_dicts_pass_through(monkeypatch):

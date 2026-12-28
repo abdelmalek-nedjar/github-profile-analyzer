@@ -208,18 +208,23 @@ async def get_dependency_files(full_names: list[str]) -> dict[str, dict[str, str
         return_exceptions=True,
     )
 
-    # every requested repo gets an entry, empty if it has no dependency files.
+    # every repo we could read gets an entry, empty if it has no such files.
     # an empty dict says "checked, found nothing"; a missing key says nothing.
     found: dict[str, dict[str, str]] = {repo: {} for repo in full_names}
+    unread: set[str] = set()
     for (repo, name), result in zip(pairs, results, strict=True):
         if isinstance(result, RateLimited):
             raise result
-        if isinstance(result, BaseException) or result is None:
+        if isinstance(result, BaseException):
+            unread.add(repo)
+            continue
+        if result is None:
             continue
         text = _decode_content(result)
         if text is not None:
             found[repo][name] = _truncate(text, DEPENDENCY_MAX_CHARS)
-    return found
+    # so a repo we failed to read goes missing rather than claiming to be empty
+    return {repo: files for repo, files in found.items() if files or repo not in unread}
 
 
 async def get_readme(full_name: str) -> str | None:
