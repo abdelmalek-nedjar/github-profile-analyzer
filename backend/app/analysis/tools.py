@@ -177,6 +177,9 @@ async def execute(name: str, arguments: str) -> str:
         # not json: field names are most of its length, and the cap below then
         # kept 14 repositories of a hundred
         return prompts.render_repo_index(result, get_settings().repo_list_max_chars)
+    if name == "get_recent_activity":
+        # a hundred events are counts and a date range, not a hundred rows
+        return prompts.render_activity(result)
 
     text = json.dumps(_plain(result), ensure_ascii=False)
     limit = get_settings().tool_result_max_chars

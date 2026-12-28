@@ -115,6 +115,19 @@ def test_activity_summarises_instead_of_listing():
     assert "u/a, u/b" in out
 
 
+def test_activity_names_the_busiest_repositories_and_counts_the_rest():
+    names = [f"u/quiet-{i:02}" for i in range(14)] + ["u/zebra", "u/zebra"]
+    events = [
+        ActivityEvent.model_validate(
+            {"type": "PushEvent", "repo": {"name": n}, "created_at": "2026-08-01T00:00:00Z"}
+        )
+        for n in names
+    ]
+    out = prompts.render_activity(events)
+    assert "repositories touched: u/zebra, " in out
+    assert out.endswith("and 3 more")
+
+
 def test_languages_rank_by_total_bytes_across_repos():
     out = prompts.render_languages({
         "u/a": {"Python": 90_000, "HTML": 1_000},

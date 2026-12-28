@@ -246,11 +246,16 @@ def render_activity(events: list[ActivityEvent]) -> str:
         counts[event.type] = counts.get(event.type, 0) + 1
     dates = [e.created_at.date() for e in events]
     summary = ", ".join(f"{k} x{v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))
-    repos = sorted({e.repo_name for e in events})
+    touched: dict[str, int] = {}
+    for event in events:
+        touched[event.repo_name] = touched.get(event.repo_name, 0) + 1
+    # busiest first, so the ones left unnamed are the ones that matter least
+    repos = sorted(touched, key=lambda name: (-touched[name], name))
+    more = f" and {len(repos) - 12} more" if len(repos) > 12 else ""
     return (
         f"{len(events)} events from {min(dates)} to {max(dates)}\n"
         f"{summary}\n"
-        f"repositories touched: {', '.join(repos[:12])}"
+        f"repositories touched: {', '.join(repos[:12])}{more}"
     )
 
 

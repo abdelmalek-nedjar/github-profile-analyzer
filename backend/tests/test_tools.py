@@ -6,6 +6,7 @@ import pytest
 
 from app.analysis import tools
 from app.github.client import RateLimited, UserNotFound
+from app.github.models import ActivityEvent
 from tests.test_prompts import PROFILE, REPO
 
 
@@ -52,8 +53,8 @@ async def test_pydantic_results_become_json(monkeypatch):
 
 
 async def test_lists_of_models_become_json(monkeypatch):
-    monkeypatch.setitem(tools.DISPATCH, "get_recent_activity", _returning([REPO, REPO]))
-    out = json.loads(await tools.execute("get_recent_activity", '{"username": "u"}'))
+    monkeypatch.setitem(tools.DISPATCH, "search_user_pull_requests", _returning([REPO, REPO]))
+    out = json.loads(await tools.execute("search_user_pull_requests", '{"username": "u"}'))
     assert len(out) == 2
     assert out[0]["full_name"] == "sindresorhus/ky"
 
@@ -68,6 +69,21 @@ async def test_every_repository_reaches_the_model(monkeypatch):
     monkeypatch.setitem(tools.DISPATCH, "list_repos", _returning(repos))
     out = await tools.execute("list_repos", '{"username": "u"}')
     assert [r.full_name for r in repos if r.full_name not in out] == []
+
+
+async def test_recent_activity_covers_every_event(monkeypatch):
+    # as json the cap kept the newest half, so a busy month looked like a busy week
+    events = [
+        ActivityEvent.model_validate({
+            "type": "PushEvent",
+            "repo": {"name": "someone/a-fairly-long-repository-name"},
+            "created_at": f"2026-{month:02}-{day:02}T00:00:00Z",
+        })
+        for month in (8, 7, 6, 5) for day in range(25, 0, -1)
+    ]
+    monkeypatch.setitem(tools.DISPATCH, "get_recent_activity", _returning(events))
+    out = await tools.execute("get_recent_activity", '{"username": "u"}')
+    assert "100 events from 2026-05-01 to 2026-08-25" in out
 
 
 async def test_a_partly_failed_lookup_names_what_is_missing(monkeypatch):
